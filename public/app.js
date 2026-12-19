@@ -570,6 +570,52 @@
     });
   }
 
+  // ---- inline task title editing ----
+  // Renaming is deliberate: long-press the row title or hit the pencil
+  // button. While an inline title input is open, row clicks must not toggle
+  // the detail editor (the pointerup after a long-press would otherwise).
+  let titleEditActive = false;
+
+  function attachTitleLongPress(titleEl, task) {
+    let timer = null;
+    titleEl.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      timer = setTimeout(() => { timer = null; startTitleEdit(titleEl, task); }, 500);
+    });
+    const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } };
+    titleEl.addEventListener('pointerup', cancel);
+    titleEl.addEventListener('pointerleave', cancel);
+    titleEl.addEventListener('pointercancel', cancel);
+  }
+
+  function startTitleEdit(titleEl, task) {
+    if (!titleEl.isConnected || titleEl.dataset.editing) return;
+    titleEl.dataset.editing = '1';
+    titleEditActive = true;
+    const input = el('input', { class: 'task-title-input', value: task.title, maxlength: '2000' });
+    titleEl.replaceWith(input);
+    input.focus();
+    input.select();
+
+    let settled = false;
+    const finish = async (save) => {
+      if (settled) return;
+      settled = true;
+      titleEditActive = false;
+      const title = input.value.trim();
+      if (save && title && title !== task.title) {
+        await saveField(task, 'title', title); // PATCHes, then re-renders
+        return;
+      }
+      renderTasks(); // no change: restore the plain title
+    };
+    input.addEventListener('blur', () => finish(true));
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); input.blur(); }
+      if (e.key === 'Escape') { finish(false); }
+    });
+  }
+
   async function createList() {
     const title = prompt('New list name:', 'My Tasks');
     if (!title || !title.trim()) return;
@@ -698,13 +744,21 @@
     });
 
     const main = el('div', { class: 'task-main' });
-    main.appendChild(el('div', { class: 'task-title' }, task.title));
+    const titleEl = el('div', { class: 'task-title', title: 'Long-press to rename' }, task.title);
+    attachTitleLongPress(titleEl, task);
+    main.appendChild(titleEl);
     main.appendChild(buildMeta(task));
+
+    const editBtn = el('button', { class: 'edit-title-btn', title: 'Rename task', html: ICONS.pencil });
+    editBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      startTitleEdit(titleEl, task);
+    });
 
     const caret = el('button', { class: 'expand-caret', title: 'Details', html: '<svg class="icon" viewBox="0 0 24 24"><path d="M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6z"/></svg>' });
 
-    row.append(checkbox, main, caret);
-    row.addEventListener('click', () => toggleExpand(task.id));
+    row.append(checkbox, main, editBtn, caret);
+    row.addEventListener('click', () => { if (titleEditActive) return; toggleExpand(task.id); });
     makeDraggable(row, 'task', task.id, canDropTask);
     wrapper.appendChild(row);
 
@@ -1064,12 +1118,6 @@
     const fields = DETAIL_FIELDS.filter((f) => f !== 'recurring' || !isSubtask);
     const revealedCount = Math.min(state.revealed[task.id] || 0, fields.length);
 
-    // Title — the only property exposed by default
-    const titleInput = el('input', { class: 'detail-title-input', value: task.title, placeholder: 'Task title' });
-    titleInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); titleInput.blur(); } });
-    titleInput.addEventListener('blur', () => saveField(task, 'title', titleInput.value.trim()));
-    detail.appendChild(titleInput);
-
     // One "add property" icon button at a time; it advances as fields are revealed
     if (revealedCount < fields.length) {
       const next = FIELD_META[fields[revealedCount]];
@@ -1149,7 +1197,6 @@
       // Re-open the detail we just edited and restore focus for continued typing
       if (state.expandedTaskId === task.id) {
         const inputSel = {
-          title: '.detail-title-input',
           due: '.detail-due-input',
           deadline: '.detail-deadline-input',
           recurring: '.detail-recur-select',
@@ -1189,10 +1236,6 @@
     state.expandedTaskId = state.expandedTaskId === taskId ? null : taskId;
     if (state.expandedTaskId === null) { delete state.revealed[taskId]; delete state.recurDraft[taskId]; } // fresh disclosure next time
     renderTasks();
-    if (state.expandedTaskId === taskId) {
-      const input = document.querySelector(`[data-id="${taskId}"] .detail-title-input`);
-      if (input) { input.focus(); input.select(); }
-    }
   }
 
   async function addTaskFromBar() {

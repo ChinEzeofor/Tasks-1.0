@@ -451,11 +451,14 @@
   }
 
   function renderCalEvent(ev) {
+    // Small list-color dot at the start of the bar (priority keeps the
+    // left-border slot); omitted when the list has no color.
+    const dot = ev.listColor ? el('span', { class: 'cal-event-dot label-' + ev.listColor }) : null;
     if (ev.kind === 'deadline') {
       const bar = el('button', {
         class: 'cal-event deadline', type: 'button',
         title: `⚑ Deadline: ${ev.title} (${ev.listTitle})`,
-      }, '⚑ ' + ev.title);
+      }, [dot, '⚑ ' + ev.title]);
       bar.addEventListener('click', (e) => { e.stopPropagation(); openTaskFromDashboard(ev.listId, ev.taskId); });
       return bar;
     }
@@ -464,7 +467,7 @@
       class: 'cal-event' + (ghost ? ' ghost' : '') + (ev.priority ? ' p-' + ev.priority.toLowerCase() : ''),
       type: 'button',
       title: (ghost ? '↻ Projected occurrence: ' : '') + `${ev.title} (${ev.listTitle})` + (ghost ? ' — read-only' : ''),
-    }, (ghost ? '↻ ' : '') + ev.title);
+    }, [dot, (ghost ? '↻ ' : '') + ev.title]);
     bar.addEventListener('click', (e) => { e.stopPropagation(); openTaskFromDashboard(ev.listId, ev.taskId); });
     return bar;
   }
@@ -529,6 +532,10 @@
       const item = el('div', { class: 'list-item' + (list.id === state.selectedListId && state.view === 'list' ? ' active' : '') });
       item.dataset.id = list.id;
 
+      // Accent dot before the name, only when the list has a color. It is
+      // absolutely positioned inside the row's left padding, so colored and
+      // uncolored rows keep their text alignment.
+      if (list.color) item.appendChild(el('span', { class: 'list-dot label-' + list.color }));
       const name = el('span', { class: 'list-name' }, list.title);
       const count = el('span', { class: 'list-count' }, String(list.taskCount ?? ''));
 

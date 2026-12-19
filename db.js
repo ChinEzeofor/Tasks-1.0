@@ -381,7 +381,7 @@ const stmts = {
 
   // --- calendar month view: open top-level tasks that can land on a day ---
   calendarOpenTasks: db.prepare(`
-    SELECT t.*, tl.title AS list_title
+    SELECT t.*, tl.title AS list_title, tl.color AS list_color
     FROM tasks t JOIN task_lists tl ON tl.id = t.list_id
     WHERE t.status != 'completed' AND t.parent_id IS NULL
       AND (t.due IS NOT NULL OR t.deadline IS NOT NULL OR t.anchor_due IS NOT NULL)
@@ -836,7 +836,11 @@ const TaskDb = {
     const endStr = fmt(gridEnd);
 
     const tasks = withLabels(
-      stmts.calendarOpenTasks.all().map((r) => ({ ...serializeTask(r), listTitle: r.list_title }))
+      stmts.calendarOpenTasks.all().map((r) => ({
+        ...serializeTask(r),
+        listTitle: r.list_title,
+        listColor: r.list_color ?? null,
+      }))
     );
     const events = [];
     for (const task of tasks) {
@@ -845,6 +849,7 @@ const TaskDb = {
         title: task.title,
         listId: task.listId,
         listTitle: task.listTitle,
+        listColor: task.listColor,
         priority: task.priority,
         labels: task.labels || [],
         recurring: task.recurring,

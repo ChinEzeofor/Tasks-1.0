@@ -96,6 +96,21 @@ async function api(method, path, body) {
   // subtasks ride along (weekly with weekdays)
   await spawnTest('t-wk-sub', '2026-12-10', 'weekly@WE,SA', '2026-12-12', true);
 
+  // --- calendar events carry the list accent color ---
+  await api('PATCH', `/api/tasklists/${list.id}`, { color: 'blue' });
+  const calTask = (await api('POST', `/api/tasklists/${list.id}/tasks`, { title: 'cal-color', due: '2027-03-10' })).json;
+  const calRecur = (await api('POST', `/api/tasklists/${list.id}/tasks`, { title: 'cal-color-recur', due: '2027-03-10', recurring: 'daily' })).json;
+  const cal = await api('GET', '/api/calendar?year=2027&month=3');
+  const dueEv = cal.json.events.find((e) => e.taskId === calTask.id && e.kind === 'due');
+  const ghostEv = cal.json.events.find((e) => e.taskId === calRecur.id && e.kind === 'ghost');
+  check(!!dueEv && dueEv.listColor === 'blue', `calendar due event carries listColor blue (got ${dueEv && dueEv.listColor})`);
+  check(!!ghostEv && ghostEv.listColor === 'blue', `calendar ghost event carries listColor blue (got ${ghostEv && ghostEv.listColor})`);
+  await api('PATCH', `/api/tasklists/${list.id}`, { color: null });
+  const calPlain = (await api('POST', `/api/tasklists/${list.id}/tasks`, { title: 'cal-color-plain', due: '2027-03-12' })).json;
+  const cal2 = await api('GET', '/api/calendar?year=2027&month=3');
+  const plainEv = cal2.json.events.find((e) => e.taskId === calPlain.id && e.kind === 'due');
+  check(!!plainEv && plainEv.listColor === null, `calendar event listColor null when list has no color (got ${plainEv && plainEv.listColor})`);
+
   // tear down the scratch list so repeated runs leave no trace
   await api('DELETE', '/api/tasklists/' + list.id);
 

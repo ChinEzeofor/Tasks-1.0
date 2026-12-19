@@ -87,7 +87,8 @@ node smoke-phase6.js   # Phase 6 API smoke test — labels, list colors (server 
 - Focus mode — a "what needs me now" view: open tasks that are overdue or
   due today (deadline included), grouped Overdue / Today and sorted by due
   date then priority; rows open the task editor directly
-- Calendar — an Apple-Calendar-style month view: all-day event bars, today
+- Calendar — an Apple-Calendar-style month view: all-day event bars (with a
+  small list-color dot), today
   highlighted with a circle, `+n more` overflow with a day panel. Shows
   stored task due dates (solid bars), deadline markers (⚑), and ghost
   bars projecting future occurrences of recurring tasks (computed
@@ -99,7 +100,8 @@ node smoke-phase6.js   # Phase 6 API smoke test — labels, list colors (server 
   priority (P1/P2/P3) settable as a one-click pill row
 - Manage modal — one tabbed dialog ("Task lists" / "Labels") to create,
   rename, recolor and delete lists and labels. Lists take an optional accent
-  color (managed here; the sidebar rows stay neutral); labels pick from an
+  color, shown as a dot before the list name in the sidebar and as a small
+  dot inside that list's calendar event bars; labels pick from an
   8-color palette (red → pink)
 - Label filtering — click a label in the sidebar to filter the current list
   down to tasks carrying it (subtasks ride along with their parent); click it

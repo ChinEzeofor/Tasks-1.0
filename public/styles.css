@@ -148,6 +148,20 @@ html, body {
 }
 .list-action-btn:hover { background: var(--hover-btn); color: var(--text); }
 .list-action-btn .icon { width: 16px; height: 16px; }
+/* List accent dot — sits in the row's left padding so colored and uncolored
+   rows keep identical text alignment. Color comes from the shared .label-*
+   palette classes (--label-c). */
+.list-dot {
+  position: absolute;
+  left: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 9px;
+  height: 9px;
+  border-radius: var(--radius-full);
+  background: var(--label-c, var(--text-secondary));
+  pointer-events: none;
+}
 .list-item .list-rename-input {
   min-width: 0;
   font: inherit;
@@ -1003,6 +1017,17 @@ html[data-theme="dark"] .label-chip.on {
 .cal-event.p-p3 { border-left: 3px solid oklch(0.58 0.16 255); }
 html[data-theme="dark"] .cal-event.p-p2 { border-left-color: oklch(0.78 0.14 85); }
 html[data-theme="dark"] .cal-event.p-p3 { border-left-color: oklch(0.72 0.14 255); }
+/* List-color dot at the start of an event bar (priority keeps the left
+   border). Inline-block so the bar's text ellipsis still works. */
+.cal-event-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--label-c, var(--text-secondary));
+  margin-right: 5px;
+  vertical-align: middle;
+}
 .cal-more {
   font: inherit;
   font-family: var(--font-mono);

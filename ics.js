@@ -1,5 +1,5 @@
 /**
- * ics.js — RFC 5545 iCalendar output for the Google Tasks clone.
+ * ics.js — RFC 5545 iCalendar output for Tasks.
  *
  * Two producers:
  *   - GET /calendar.ics        subscribable feed of all open tasks with dates
@@ -123,7 +123,7 @@ function buildCalendarIcs(tasks, calName) {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//Google Tasks Clone//EN',
+    'PRODID:-//Tasks//EN',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
     `X-WR-CALNAME:${icsEscape(calName || 'Tasks')}`,

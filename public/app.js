@@ -1,4 +1,4 @@
-/* ===== Google Tasks clone — frontend ===== */
+/* ===== Tasks — frontend ===== */
 (() => {
   'use strict';
 

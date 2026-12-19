@@ -1,5 +1,5 @@
 /**
- * server.js — REST API + static frontend for the Google Tasks clone.
+ * server.js — REST API + static frontend for Tasks.
  *
  * Endpoints mirror the shape of the Google Tasks API (simplified):
  *
@@ -489,5 +489,5 @@ app.use((err, req, res, next) => {
 });
 
 app.listen(PORT, () => {
-  console.log(`Google Tasks clone running at http://localhost:${PORT}`);
+  console.log(`Tasks running at http://localhost:${PORT}`);
 });

@@ -1,5 +1,5 @@
 /**
- * db.js — SQLite persistence layer for the Google Tasks clone.
+ * db.js — SQLite persistence layer for Tasks.
  *
  * Data model (mirrors the shape of the real Google Tasks API, simplified):
  *   task_lists : id, title, position, created_at, updated_at

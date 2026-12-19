@@ -1,8 +1,10 @@
 {
-  "name": "google-tasks-clone",
+  "name": "tasks",
   "version": "1.0.0",
-  "description": "A self-hosted replica of Google Tasks: task lists, tasks, subtasks, due dates, notes, and completion — with a REST API and SQLite persistence.",
+  "description": "A self-hosted task manager: task lists, tasks, subtasks, due dates, notes, and completion — with a REST API and SQLite persistence.",
   "main": "server.js",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
   "type": "commonjs",
   "scripts": {
     "start": "node server.js",

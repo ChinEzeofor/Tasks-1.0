@@ -1,6 +1,6 @@
-# Google Tasks Clone
+# Tasks
 
-A web app replica of Google Tasks: multiple task lists, tasks with due dates,
+A self-hosted task manager: multiple task lists, tasks with due dates,
 notes, and one level of subtasks, with a real SQLite database behind a REST API.
 
 ## Design principles
@@ -16,6 +16,10 @@ first minute simple, not by how powerful they are.
 **Your data, your control.** No analytics, no telemetry, no external requests
 (the app's CSP blocks them). Export-my-data, delete-my-data and an optional
 opt-in diagnostics flow are planned (see Roadmap).
+
+> **No login yet.** Anyone who can reach the server can read, change and
+> delete everything in it. Run it only on a machine or network you trust, and
+> don't expose it to the internet.
 
 ## Stack
 
@@ -219,7 +223,7 @@ Planned, in rough order of intent — not a schedule:
 ## Project layout
 
 ```
-google-tasks-clone/
+tasks/
 ├── server.js         Express app + API routes
 ├── db.js             SQLite layer (schema, TaskDb, recurrence engine)
 ├── ics.js            RFC 5545 builders (VEVENTs, RRULE mapping)
@@ -231,3 +235,13 @@ google-tasks-clone/
 ├── public/           frontend (index.html, styles.css, app.js, fonts/)
 └── data/             tasks.db lives here (gitignored)
 ```
+
+## License
+
+Source-available under the [Sustainable Use License](LICENSE). You may use and
+modify it for your own internal business, personal or non-commercial purposes,
+and share it only free of charge for non-commercial purposes. You may not sell
+it. This summary is not the license; the [LICENSE](LICENSE) file is what applies.
+
+The bundled Geist and Geist Mono fonts are licensed separately under the
+[SIL Open Font License 1.1](public/fonts/OFL.txt).

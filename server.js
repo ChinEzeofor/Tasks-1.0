@@ -1,0 +1,332 @@
+/**
+ * server.js — REST API + static frontend for the Google Tasks clone.
+ *
+ * Endpoints mirror the shape of the Google Tasks API (simplified):
+ *
+ *   GET    /api/health
+ *   GET    /api/tasklists
+ *   POST   /api/tasklists                      { title }
+ *   GET    /api/tasklists/:id
+ *   PATCH  /api/tasklists/:id                   { title? }
+ *   DELETE /api/tasklists/:id
+ *   POST   /api/tasklists/reorder               { ids: [..] }
+ *
+ *   GET    /api/tasklists/:id/tasks
+ *   POST   /api/tasklists/:id/tasks             { title, notes?, description?, due?, deadline?, recurring?, parentId? }
+ *   GET    /api/tasks/:id
+ *   PATCH  /api/tasks/:id                       { title?, notes?, description?, due?, deadline?, recurring?, status?/completed?, parentId?, position? }
+ *   DELETE /api/tasks/:id
+ *   POST   /api/tasks/reorder                   { ids: [..] }
+ *   DELETE /api/tasklists/:id/cleartasks        remove all completed tasks in a list
+ *
+ *   GET    /api/stats                           dashboard counts + upcoming tasks
+ */
+
+const path = require('path');
+const express = require('express');
+const { TaskDb, parseRecurRule, isValidDateOnly } = require('./db');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+app.disable('x-powered-by');
+
+// Strict CSP. Everything the app loads is same-origin (fonts are self-hosted);
+// the favicon is a data: URI. No inline scripts or styles — the theme boot
+// script lives in theme.js so script-src can stay 'self'.
+app.use((req, res, next) => {
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+      "font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; " +
+      "frame-ancestors 'none'; form-action 'self'"
+  );
+  next();
+});
+
+app.use(express.json());
+app.use(express.static(path.join(__dirname, 'public')));
+
+// --- helpers ---------------------------------------------------------------
+function sendError(res, status, message) {
+  res.status(status).json({ error: { code: status, message } });
+}
+
+function requireTitle(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+/** Validate the recurring field: undefined = leave as-is, null/'' = clear,
+ *  otherwise a rule string like "daily", "daily:3", "weekly:MO,WE,FR",
+ *  "monthly@15", "monthly:2@15" or "yearly". Returns false if invalid. */
+function normalizeRecurring(value) {
+  if (value === undefined) return undefined;
+  if (value == null || value === '') return null;
+  if (typeof value !== 'string') return false;
+  const rule = parseRecurRule(value);
+  return rule === null ? false : rule;
+}
+
+/** Parse a route :id segment. Must be plain decimal digits forming a positive
+ *  safe integer — rejects "0x2", "2e0", "2.0", "+2", " 2", "abc" etc.
+ *  Returns null when invalid. */
+function parseRouteId(value) {
+  if (typeof value !== 'string' || !/^\d+$/.test(value)) return null;
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/** Read + validate a :id route param, sending 400 and returning null if bad. */
+function requireRouteId(req, res) {
+  const id = parseRouteId(req.params.id);
+  if (id === null) {
+    sendError(res, 400, 'Invalid id: expected a positive integer.');
+    return null;
+  }
+  return id;
+}
+
+/** Validate a reorder body: "ids" must be an array of unique positive safe
+ *  integers (max 10000). Sends 400 and returns null when invalid. */
+function requireReorderIds(req, res) {
+  const { ids } = req.body || {};
+  if (!Array.isArray(ids)) {
+    sendError(res, 400, 'Field "ids" must be an array.');
+    return null;
+  }
+  if (ids.length > 10000) {
+    sendError(res, 400, 'Field "ids" may hold at most 10000 entries.');
+    return null;
+  }
+  const seen = new Set();
+  for (const id of ids) {
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      sendError(res, 400, 'Every entry in "ids" must be a positive integer.');
+      return null;
+    }
+    if (seen.has(id)) {
+      sendError(res, 400, 'Field "ids" must not contain duplicates.');
+      return null;
+    }
+    seen.add(id);
+  }
+  return ids;
+}
+
+/** Validate an optional date field (due/deadline): undefined/null/"" pass,
+ *  anything else must be a real calendar date in YYYY-MM-DD form.
+ *  Returns true when the value is acceptable. */
+function dateFieldOk(value) {
+  if (value === undefined || value === null || value === '') return true;
+  return typeof value === 'string' && isValidDateOnly(value.trim());
+}
+
+/** Validate an optional parentId: null/undefined pass, anything else must be
+ *  a positive safe integer. Returns false when the value is unacceptable. */
+function parentIdOk(value) {
+  if (value === undefined || value === null) return true;
+  return Number.isSafeInteger(value) && value > 0;
+}
+
+// --- health ----------------------------------------------------------------
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ok', time: new Date().toISOString() });
+});
+
+// --- task lists ------------------------------------------------------------
+app.get('/api/tasklists', (req, res) => {
+  res.json(TaskDb.getLists());
+});
+
+app.post('/api/tasklists', (req, res) => {
+  const { title } = req.body || {};
+  if (!requireTitle(title)) return sendError(res, 400, 'Field "title" is required.');
+  const list = TaskDb.createList(title.trim());
+  res.status(201).json(list);
+});
+
+app.post('/api/tasklists/reorder', (req, res) => {
+  const ids = requireReorderIds(req, res);
+  if (ids === null) return;
+  res.json(TaskDb.reorderLists(ids));
+});
+
+app.get('/api/tasklists/:id', (req, res) => {
+  const id = requireRouteId(req, res);
+  if (id === null) return;
+  const list = TaskDb.getList(id);
+  if (!list) return sendError(res, 404, 'Task list not found.');
+  res.json(list);
+});
+
+app.patch('/api/tasklists/:id', (req, res) => {
+  const id = requireRouteId(req, res);
+  if (id === null) return;
+  const { title } = req.body || {};
+  if (title !== undefined && !requireTitle(title)) {
+    return sendError(res, 400, 'Field "title" must be a non-empty string.');
+  }
+  const list = TaskDb.updateList(id, { title: title !== undefined ? title.trim() : undefined });
+  if (!list) return sendError(res, 404, 'Task list not found.');
+  res.json(list);
+});
+
+app.delete('/api/tasklists/:id', (req, res) => {
+  const id = requireRouteId(req, res);
+  if (id === null) return;
+  const ok = TaskDb.deleteList(id);
+  if (!ok) return sendError(res, 404, 'Task list not found.');
+  res.status(204).end();
+});
+
+// Remove all completed tasks within a list (like Google's "Clear completed").
+app.delete('/api/tasklists/:id/cleartasks', (req, res) => {
+  const id = requireRouteId(req, res);
+  if (id === null) return;
+  const list = TaskDb.getList(id);
+  if (!list) return sendError(res, 404, 'Task list not found.');
+  const removed = TaskDb.clearCompleted(list.id);
+  res.json({ removed });
+});
+
+// --- tasks -----------------------------------------------------------------
+app.get('/api/tasklists/:id/tasks', (req, res) => {
+  const id = requireRouteId(req, res);
+  if (id === null) return;
+  const list = TaskDb.getList(id);
+  if (!list) return sendError(res, 404, 'Task list not found.');
+  res.json(TaskDb.getTasks(list.id));
+});
+
+app.post('/api/tasklists/:id/tasks', (req, res) => {
+  const listId = requireRouteId(req, res);
+  if (listId === null) return;
+  const list = TaskDb.getList(listId);
+  if (!list) return sendError(res, 404, 'Task list not found.');
+
+  const { title, notes, description, due, deadline, recurring, parentId } = req.body || {};
+  if (!requireTitle(title)) return sendError(res, 400, 'Field "title" is required.');
+  if (!dateFieldOk(due)) {
+    return sendError(res, 400, 'Field "due" must be a real calendar date in YYYY-MM-DD form.');
+  }
+  if (!dateFieldOk(deadline)) {
+    return sendError(res, 400, 'Field "deadline" must be a real calendar date in YYYY-MM-DD form.');
+  }
+  if (!parentIdOk(parentId)) {
+    return sendError(res, 400, 'Field "parentId" must be null or a positive integer.');
+  }
+
+  const rule = normalizeRecurring(recurring);
+  if (rule === false) {
+    return sendError(res, 400, `Field "recurring" must be null, "", or a rule like daily, daily:3, weekly@MO,WE,FR, monthly@15, yearly.`);
+  }
+
+  const task = TaskDb.createTask(listId, {
+    title: title.trim(),
+    notes,
+    description,
+    due,
+    deadline,
+    recurring: rule,
+    parentId: parentId != null ? parentId : null,
+  });
+  if (!task) {
+    return sendError(res, 400, 'Invalid parent task (subtasks may only be one level deep).');
+  }
+  res.status(201).json(task);
+});
+
+app.get('/api/tasks/:id', (req, res) => {
+  const id = requireRouteId(req, res);
+  if (id === null) return;
+  const task = TaskDb.getTask(id);
+  if (!task) return sendError(res, 404, 'Task not found.');
+  res.json(task);
+});
+
+app.patch('/api/tasks/:id', (req, res) => {
+  const id = requireRouteId(req, res);
+  if (id === null) return;
+  const body = req.body || {};
+
+  if (body.title !== undefined && !requireTitle(body.title)) {
+    return sendError(res, 400, 'Field "title" must be a non-empty string.');
+  }
+  if (!dateFieldOk(body.due)) {
+    return sendError(res, 400, 'Field "due" must be a real calendar date in YYYY-MM-DD form.');
+  }
+  if (!dateFieldOk(body.deadline)) {
+    return sendError(res, 400, 'Field "deadline" must be a real calendar date in YYYY-MM-DD form.');
+  }
+  if (!parentIdOk(body.parentId)) {
+    return sendError(res, 400, 'Field "parentId" must be null or a positive integer.');
+  }
+  if (body.position !== undefined && !Number.isFinite(body.position)) {
+    return sendError(res, 400, 'Field "position" must be a number.');
+  }
+
+  const fields = {};
+  if (body.title !== undefined) fields.title = body.title.trim();
+  if (body.notes !== undefined) fields.notes = body.notes;
+  if (body.description !== undefined) fields.description = body.description;
+  if (body.due !== undefined) fields.due = body.due;
+  if (body.deadline !== undefined) fields.deadline = body.deadline;
+  if (body.recurring !== undefined) {
+    const rule = normalizeRecurring(body.recurring);
+    if (rule === false) {
+      return sendError(res, 400, `Field "recurring" must be null, "", or a rule like daily, daily:3, weekly@MO,WE,FR, monthly@15, yearly.`);
+    }
+    fields.recurring = rule;
+  }
+  if (body.status !== undefined) fields.status = body.status;
+  if (body.completed !== undefined) fields.completed = body.completed;
+  if (body.parentId !== undefined) fields.parentId = body.parentId != null ? body.parentId : null;
+  if (body.position !== undefined) fields.position = body.position;
+
+  const task = TaskDb.updateTask(id, fields);
+  if (!task) return sendError(res, 404, 'Task not found, or invalid subtask parent.');
+  res.json(task);
+});
+
+app.delete('/api/tasks/:id', (req, res) => {
+  const id = requireRouteId(req, res);
+  if (id === null) return;
+  const ok = TaskDb.deleteTask(id);
+  if (!ok) return sendError(res, 404, 'Task not found.');
+  res.status(204).end();
+});
+
+app.post('/api/tasks/reorder', (req, res) => {
+  const ids = requireReorderIds(req, res);
+  if (ids === null) return;
+  TaskDb.reorderTasks(ids);
+  res.json({ ok: true });
+});
+
+// --- dashboard stats ---------------------------------------------------------
+app.get('/api/stats', (req, res) => {
+  res.json(TaskDb.getStats());
+});
+
+// --- fallback: send the SPA for any non-API route --------------------------
+app.use((req, res, next) => {
+  if (req.path.startsWith('/api/')) return sendError(res, 404, 'Not found.');
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+// --- error handler ---------------------------------------------------------
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  if (err.type === 'entity.parse.failed') {
+    return sendError(res, 400, 'Invalid JSON body.');
+  }
+  if (err.type === 'entity.too.large') {
+    return sendError(res, 413, 'Request body too large (limit 100kb).');
+  }
+  console.error(err);
+  sendError(res, 500, 'Internal server error.');
+});
+
+app.listen(PORT, () => {
+  console.log(`Google Tasks clone running at http://localhost:${PORT}`);
+});

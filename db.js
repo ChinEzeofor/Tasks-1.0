@@ -509,14 +509,18 @@ const TaskDb = {
   updateList(id, { title, color }) {
     const existing = stmts.getList.get(id);
     if (!existing) return null;
-    if (title !== undefined) {
-      stmts.updateListTitle.run(title, now(), id);
-    }
-    if (color !== undefined) {
-      // null clears the color; anything not in the palette is ignored.
-      const c = color === null ? null : (LABEL_COLORS.includes(color) ? color : existing.color);
-      stmts.updateListColor.run(c, now(), id);
-    }
+    // Atomic like updateLabel: both writes land together or not at all.
+    const tx = db.transaction(() => {
+      if (title !== undefined) {
+        stmts.updateListTitle.run(title, now(), id);
+      }
+      if (color !== undefined) {
+        // null clears the color; anything not in the palette is ignored.
+        const c = color === null ? null : (LABEL_COLORS.includes(color) ? color : existing.color);
+        stmts.updateListColor.run(c, now(), id);
+      }
+    });
+    tx();
     return this.getList(id);
   },
 

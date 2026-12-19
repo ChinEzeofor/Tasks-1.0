@@ -64,8 +64,13 @@ function sendError(res, status, message) {
   res.status(status).json({ error: { code: status, message } });
 }
 
+/** Longest accepted title (task or list). Bounds what can land in SQLite. */
+const MAX_TITLE_LEN = 500;
+
 function requireTitle(value) {
-  return typeof value === 'string' && value.trim().length > 0;
+  return typeof value === 'string'
+    && value.trim().length > 0
+    && value.trim().length <= MAX_TITLE_LEN;
 }
 
 /** Validate the recurring field: undefined = leave as-is, null/'' = clear,
@@ -187,7 +192,7 @@ app.get('/api/tasklists', (req, res) => {
 
 app.post('/api/tasklists', (req, res) => {
   const { title, color } = req.body || {};
-  if (!requireTitle(title)) return sendError(res, 400, 'Field "title" is required.');
+  if (!requireTitle(title)) return sendError(res, 400, `Field "title" is required (1–${MAX_TITLE_LEN} characters).`);
   const c = normalizeListColor(color);
   if (c === false) {
     return sendError(res, 400, `Field "color" must be one of: ${LABEL_COLORS.join(', ')}.`);
@@ -215,7 +220,7 @@ app.patch('/api/tasklists/:id', (req, res) => {
   if (id === null) return;
   const { title, color } = req.body || {};
   if (title !== undefined && !requireTitle(title)) {
-    return sendError(res, 400, 'Field "title" must be a non-empty string.');
+    return sendError(res, 400, `Field "title" must be a string of 1–${MAX_TITLE_LEN} characters.`);
   }
   const c = normalizeListColor(color);
   if (c === false) {
@@ -263,7 +268,7 @@ app.post('/api/tasklists/:id/tasks', (req, res) => {
   if (!list) return sendError(res, 404, 'Task list not found.');
 
   const { title, notes, description, due, deadline, recurring, parentId, priority, labelIds } = req.body || {};
-  if (!requireTitle(title)) return sendError(res, 400, 'Field "title" is required.');
+  if (!requireTitle(title)) return sendError(res, 400, `Field "title" is required (1–${MAX_TITLE_LEN} characters).`);
   if (!dateFieldOk(due)) {
     return sendError(res, 400, 'Field "due" must be a real calendar date in YYYY-MM-DD form.');
   }
@@ -330,7 +335,7 @@ app.patch('/api/tasks/:id', (req, res) => {
   const body = req.body || {};
 
   if (body.title !== undefined && !requireTitle(body.title)) {
-    return sendError(res, 400, 'Field "title" must be a non-empty string.');
+    return sendError(res, 400, `Field "title" must be a string of 1–${MAX_TITLE_LEN} characters.`);
   }
   if (!dateFieldOk(body.due)) {
     return sendError(res, 400, 'Field "due" must be a real calendar date in YYYY-MM-DD form.');

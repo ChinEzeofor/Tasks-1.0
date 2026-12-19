@@ -654,8 +654,10 @@
   let manageNewListColor = null;       // null = no color
   let manageNewLabelColor = LABEL_COLORS[0];
   let manageRenameActive = false;      // blocks modal-level Escape during inline rename
+  let manageReturnFocus = null;        // element to refocus when the modal closes
 
   function openManageModal(tab) {
+    manageReturnFocus = document.activeElement;
     state.manageTab = tab === 'labels' ? 'labels' : 'lists';
     manageNewListColor = null;
     manageNewLabelColor = LABEL_COLORS[0];
@@ -672,7 +674,32 @@
 
   function closeManageModal() {
     $('#manageScrim').hidden = true;
+    // Return focus to whatever opened the modal, so keyboard users land back
+    // where they were instead of at the top of the document.
+    const back = manageReturnFocus;
+    manageReturnFocus = null;
+    if (back && typeof back.focus === 'function' && document.contains(back)) back.focus();
   }
+
+  // Focus trap: while the manage modal is open, Tab / Shift+Tab cycle through
+  // its visible focusable elements instead of escaping to the page behind.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab' || $('#manageScrim').hidden) return;
+    const focusables = Array.prototype.filter.call(
+      $('#manageScrim').querySelectorAll('button, input, textarea, select, [tabindex]:not([tabindex="-1"])'),
+      (n) => !n.disabled && n.offsetParent !== null
+    );
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  });
 
   function switchManageTab() {
     const lists = state.manageTab === 'lists';

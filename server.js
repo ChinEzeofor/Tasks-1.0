@@ -12,19 +12,23 @@
  *   POST   /api/tasklists/reorder               { ids: [..] }
  *
  *   GET    /api/tasklists/:id/tasks
- *   POST   /api/tasklists/:id/tasks             { title, notes?, description?, due?, deadline?, recurring?, parentId? }
+ *   POST   /api/tasklists/:id/tasks             { title, notes?, description?, due?, deadline?, recurring?, parentId?, priority?, labelIds? }
  *   GET    /api/tasks/:id
- *   PATCH  /api/tasks/:id                       { title?, notes?, description?, due?, deadline?, recurring?, status?/completed?, parentId?, position? }
+ *   PATCH  /api/tasks/:id                       { title?, notes?, description?, due?, deadline?, recurring?, status?/completed?, parentId?, position?, priority?, labelIds? }
  *   DELETE /api/tasks/:id
  *   POST   /api/tasks/reorder                   { ids: [..] }
  *   DELETE /api/tasklists/:id/cleartasks        remove all completed tasks in a list
+ *
+ *   GET    /api/labels                          all labels
+ *   POST   /api/labels                          { name, color? }  (idempotent on name)
+ *   DELETE /api/labels/:id                      removes the label (and its task links)
  *
  *   GET    /api/stats                           dashboard counts + upcoming tasks
  */
 
 const path = require('path');
 const express = require('express');
-const { TaskDb, parseRecurRule, isValidDateOnly } = require('./db');
+const { TaskDb, parseRecurRule, isValidDateOnly, LABEL_COLORS, PRIORITIES } = require('./db');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -128,6 +132,32 @@ function parentIdOk(value) {
   return Number.isSafeInteger(value) && value > 0;
 }
 
+/** Validate the priority field: undefined = keep, null/"" = clear, otherwise
+ *  a case-insensitive P1/P2/P3 string (normalized to uppercase).
+ *  Returns the normalized value, null to clear, or false when invalid. */
+function normalizePriority(value) {
+  if (value === undefined) return undefined;
+  if (value === null || value === '') return null;
+  if (typeof value !== 'string') return false;
+  const p = value.trim().toUpperCase();
+  return PRIORITIES.includes(p) ? p : false;
+}
+
+/** Validate labelIds: undefined = keep, otherwise an array (max 50) of
+ *  positive safe integers that all exist as labels. Returns the array
+ *  (deduplicated) or false when invalid. */
+function normalizeLabelIds(value) {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 50) return false;
+  const known = new Set(TaskDb.getLabels().map((l) => l.id));
+  const seen = new Set();
+  for (const id of value) {
+    if (!Number.isSafeInteger(id) || id <= 0 || !known.has(id)) return false;
+    seen.add(id);
+  }
+  return [...seen];
+}
+
 // --- health ----------------------------------------------------------------
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', time: new Date().toISOString() });
@@ -204,7 +234,7 @@ app.post('/api/tasklists/:id/tasks', (req, res) => {
   const list = TaskDb.getList(listId);
   if (!list) return sendError(res, 404, 'Task list not found.');
 
-  const { title, notes, description, due, deadline, recurring, parentId } = req.body || {};
+  const { title, notes, description, due, deadline, recurring, parentId, priority, labelIds } = req.body || {};
   if (!requireTitle(title)) return sendError(res, 400, 'Field "title" is required.');
   if (!dateFieldOk(due)) {
     return sendError(res, 400, 'Field "due" must be a real calendar date in YYYY-MM-DD form.');
@@ -220,6 +250,14 @@ app.post('/api/tasklists/:id/tasks', (req, res) => {
   if (rule === false) {
     return sendError(res, 400, `Field "recurring" must be null, "", or a rule like daily, daily:3, weekly@MO,WE,FR, monthly@15, yearly.`);
   }
+  const prio = normalizePriority(priority);
+  if (prio === false) {
+    return sendError(res, 400, 'Field "priority" must be null or one of P1, P2, P3.');
+  }
+  const lids = normalizeLabelIds(labelIds);
+  if (lids === false) {
+    return sendError(res, 400, 'Field "labelIds" must be an array of existing label ids.');
+  }
 
   const task = TaskDb.createTask(listId, {
     title: title.trim(),
@@ -229,6 +267,8 @@ app.post('/api/tasklists/:id/tasks', (req, res) => {
     deadline,
     recurring: rule,
     parentId: parentId != null ? parentId : null,
+    priority: prio,
+    labelIds: lids,
   });
   if (!task) {
     return sendError(res, 400, 'Invalid parent task (subtasks may only be one level deep).');
@@ -264,6 +304,12 @@ app.patch('/api/tasks/:id', (req, res) => {
   if (body.position !== undefined && !Number.isFinite(body.position)) {
     return sendError(res, 400, 'Field "position" must be a number.');
   }
+  if (body.priority !== undefined && normalizePriority(body.priority) === false) {
+    return sendError(res, 400, 'Field "priority" must be null or one of P1, P2, P3.');
+  }
+  if (body.labelIds !== undefined && normalizeLabelIds(body.labelIds) === false) {
+    return sendError(res, 400, 'Field "labelIds" must be an array of existing label ids.');
+  }
 
   const fields = {};
   if (body.title !== undefined) fields.title = body.title.trim();
@@ -278,6 +324,8 @@ app.patch('/api/tasks/:id', (req, res) => {
     }
     fields.recurring = rule;
   }
+  if (body.priority !== undefined) fields.priority = normalizePriority(body.priority);
+  if (body.labelIds !== undefined) fields.labelIds = normalizeLabelIds(body.labelIds);
   if (body.status !== undefined) fields.status = body.status;
   if (body.completed !== undefined) fields.completed = body.completed;
   if (body.parentId !== undefined) fields.parentId = body.parentId != null ? body.parentId : null;
@@ -301,6 +349,32 @@ app.post('/api/tasks/reorder', (req, res) => {
   if (ids === null) return;
   TaskDb.reorderTasks(ids);
   res.json({ ok: true });
+});
+
+// --- labels ------------------------------------------------------------------
+app.get('/api/labels', (req, res) => {
+  res.json(TaskDb.getLabels());
+});
+
+app.post('/api/labels', (req, res) => {
+  const { name, color } = req.body || {};
+  if (typeof name !== 'string' || !name.trim() || name.trim().length > 40) {
+    return sendError(res, 400, 'Field "name" must be a non-empty string of at most 40 characters.');
+  }
+  if (color !== undefined && (typeof color !== 'string' || !LABEL_COLORS.includes(color))) {
+    return sendError(res, 400, `Field "color" must be one of: ${LABEL_COLORS.join(', ')}.`);
+  }
+  const label = TaskDb.createLabel({ name, color });
+  if (!label) return sendError(res, 400, 'Invalid label.');
+  res.status(201).json(label);
+});
+
+app.delete('/api/labels/:id', (req, res) => {
+  const id = requireRouteId(req, res);
+  if (id === null) return;
+  const ok = TaskDb.deleteLabel(id);
+  if (!ok) return sendError(res, 404, 'Label not found.');
+  res.status(204).end();
 });
 
 // --- dashboard stats ---------------------------------------------------------

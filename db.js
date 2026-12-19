@@ -5,7 +5,10 @@
  *   task_lists : id, title, position, created_at, updated_at
  *   tasks      : id, list_id, parent_id (subtask -> parent), title, notes,
  *                due (YYYY-MM-DD or null), status (needsAction|completed),
- *                completed_at, position, created_at, updated_at
+ *                completed_at, position, created_at, updated_at,
+ *                priority (null|P1|P2|P3), anchor_due (recurrence anchor)
+ *   labels     : id, name (unique), color (palette name), created_at
+ *   task_labels: task_id + label_id join (cascade on delete)
  *
  * Subtasks are one level deep only (a subtask cannot itself have children),
  * matching how the Google Tasks UI behaves.
@@ -19,6 +22,10 @@ const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'data', 'tasks.db');
 const db = new Database(DB_PATH);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+
+/** Allowed label colors (the frontend maps these names to CSS) and priorities. */
+const LABEL_COLORS = ['red', 'orange', 'amber', 'green', 'teal', 'blue', 'purple', 'pink'];
+const PRIORITIES = ['P1', 'P2', 'P3'];
 
 // ---------------------------------------------------------------------------
 // Schema
@@ -65,6 +72,29 @@ if (!taskCols.includes('description')) {
 if (!taskCols.includes('deadline')) {
   db.exec('ALTER TABLE tasks ADD COLUMN deadline TEXT');
 }
+
+// Phase 2: priority + recurrence anchor on tasks; labels with a join table.
+// anchor_due keeps the RRULE DTSTART stable across completions: it is captured
+// when a recurrence rule is applied and re-captured when the rule changes.
+if (!taskCols.includes('priority')) {
+  db.exec('ALTER TABLE tasks ADD COLUMN priority TEXT');
+}
+if (!taskCols.includes('anchor_due')) {
+  db.exec('ALTER TABLE tasks ADD COLUMN anchor_due TEXT');
+}
+db.exec(`
+  CREATE TABLE IF NOT EXISTS labels (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT    NOT NULL UNIQUE,
+    color      TEXT    NOT NULL,
+    created_at TEXT    NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS task_labels (
+    task_id  INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    label_id INTEGER NOT NULL REFERENCES labels(id) ON DELETE CASCADE,
+    PRIMARY KEY (task_id, label_id)
+  );
+`);
 
 // Ensure a sensible default list exists on first run.
 const listCount = db.prepare('SELECT COUNT(*) AS n FROM task_lists').get().n;
@@ -193,6 +223,12 @@ function normalizeDue(due) {
   return isValidDateOnly(s) ? s : null;
 }
 
+/** Today as YYYY-MM-DD in local time. */
+function todayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 /** Shape a task row for the API (adds a convenient `subtasks` placeholder off). */
 function serializeTask(row) {
   return {
@@ -205,6 +241,8 @@ function serializeTask(row) {
     due: row.due,
     deadline: row.deadline,
     recurring: row.recurring || null,
+    priority: row.priority || null,
+    anchorDue: row.anchor_due || null,
     status: row.status,
     completed: row.status === 'completed',
     completedAt: row.completed_at,
@@ -250,8 +288,8 @@ const stmts = {
   listTasks: db.prepare('SELECT * FROM tasks WHERE list_id = ? ORDER BY position ASC, id ASC'),
   getTask: db.prepare('SELECT * FROM tasks WHERE id = ?'),
   insertTask: db.prepare(`
-    INSERT INTO tasks (list_id, parent_id, title, notes, description, due, deadline, recurring, status, completed_at, position)
-    VALUES (@list_id, @parent_id, @title, @notes, @description, @due, @deadline, @recurring, @status, @completed_at, @position)
+    INSERT INTO tasks (list_id, parent_id, title, notes, description, due, deadline, recurring, priority, anchor_due, status, completed_at, position)
+    VALUES (@list_id, @parent_id, @title, @notes, @description, @due, @deadline, @recurring, @priority, @anchor_due, @status, @completed_at, @position)
   `),
   nextTaskPosition: db.prepare(`
     SELECT COALESCE(MAX(position), 0) + 1 AS p
@@ -269,6 +307,8 @@ const stmts = {
       due          = @due,
       deadline     = @deadline,
       recurring    = @recurring,
+      priority     = @priority,
+      anchor_due   = @anchor_due,
       status       = @status,
       completed_at = @completed_at,
       parent_id    = @parent_id,
@@ -277,6 +317,20 @@ const stmts = {
     WHERE id = @id
   `),
   reorderTask: db.prepare('UPDATE tasks SET position = ?, updated_at = ? WHERE id = ?'),
+
+  // --- labels ---
+  listLabels: db.prepare('SELECT * FROM labels ORDER BY name COLLATE NOCASE ASC'),
+  getLabel: db.prepare('SELECT * FROM labels WHERE id = ?'),
+  getLabelByName: db.prepare('SELECT * FROM labels WHERE name = ? COLLATE NOCASE'),
+  insertLabel: db.prepare('INSERT INTO labels (name, color, created_at) VALUES (@name, @color, @created_at)'),
+  deleteLabel: db.prepare('DELETE FROM labels WHERE id = ?'),
+  allTaskLabels: db.prepare(`
+    SELECT tl.task_id AS task_id, l.id AS label_id, l.name, l.color
+    FROM task_labels tl JOIN labels l ON l.id = tl.label_id
+  `),
+  deleteTaskLabels: db.prepare('DELETE FROM task_labels WHERE task_id = ?'),
+  insertTaskLabel: db.prepare('INSERT OR IGNORE INTO task_labels (task_id, label_id) VALUES (?, ?)'),
+  copyTaskLabels: db.prepare('INSERT OR IGNORE INTO task_labels (task_id, label_id) SELECT ?, label_id FROM task_labels WHERE task_id = ?'),
 
   // --- dashboard stats (top-level tasks only) ---
   statsTotals: db.prepare(`
@@ -304,10 +358,44 @@ const stmts = {
 };
 
 // ---------------------------------------------------------------------------
+// Label helpers
+// ---------------------------------------------------------------------------
+
+/** Attach a `labels` array (of {id, name, color}) to serialized task(s).
+ *  Accepts a single task or an array; returns the same shape passed in. */
+function withLabels(tasks) {
+  const list = Array.isArray(tasks) ? tasks : [tasks];
+  if (!list.length) return tasks;
+  const byTask = new Map();
+  for (const r of stmts.allTaskLabels.all()) {
+    if (!byTask.has(r.task_id)) byTask.set(r.task_id, []);
+    byTask.get(r.task_id).push({ id: r.label_id, name: r.name, color: r.color });
+  }
+  for (const t of list) t.labels = byTask.get(t.id) || [];
+  return tasks;
+}
+
+/** Replace a task's labels with the given label ids.
+ *  Returns false if any id does not exist (nothing is changed then). */
+function setTaskLabels(taskId, labelIds) {
+  const known = new Set(stmts.listLabels.all().map((l) => l.id));
+  for (const id of labelIds) {
+    if (!Number.isSafeInteger(id) || !known.has(id)) return false;
+  }
+  const tx = db.transaction(() => {
+    stmts.deleteTaskLabels.run(taskId);
+    for (const id of new Set(labelIds)) stmts.insertTaskLabel.run(taskId, id);
+  });
+  tx();
+  return true;
+}
+
+// ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
-/** Create the next occurrence of a recurring task, carrying its subtasks. */
+/** Create the next occurrence of a recurring task, carrying its subtasks,
+ *  priority, labels and the (stable) recurrence anchor. */
 function spawnNextOccurrence(row, rule) {
   const tx = db.transaction(() => {
     const position = stmts.nextTaskPosition.get(row.list_id, null).p;
@@ -320,14 +408,17 @@ function spawnNextOccurrence(row, rule) {
       due: advanceDue(row.due, rule),
       deadline: advanceDue(row.deadline, rule),
       recurring: rule,
+      priority: row.priority || null,
+      anchor_due: row.anchor_due || null, // anchor stays put; the due moves
       status: 'needsAction',
       completed_at: null,
       position,
     });
     const newId = Number(info.lastInsertRowid);
+    stmts.copyTaskLabels.run(newId, row.id);
     const kids = stmts.listTasks.all(row.list_id).filter((t) => t.parent_id === row.id);
     for (const kid of kids) {
-      stmts.insertTask.run({
+      const kidInfo = stmts.insertTask.run({
         list_id: row.list_id,
         parent_id: newId,
         title: kid.title,
@@ -336,10 +427,13 @@ function spawnNextOccurrence(row, rule) {
         due: advanceDue(kid.due, rule),
         deadline: advanceDue(kid.deadline, rule),
         recurring: null, // only the parent repeats; subtasks just ride along
+        priority: kid.priority || null,
+        anchor_due: null,
         status: 'needsAction',
         completed_at: null,
         position: stmts.nextTaskPosition.get(row.list_id, newId).p,
       });
+      stmts.copyTaskLabels.run(Number(kidInfo.lastInsertRowid), kid.id);
     }
   });
   tx();
@@ -396,15 +490,15 @@ const TaskDb = {
 
   // ----- tasks -----
   getTasks(listId) {
-    return stmts.listTasks.all(listId).map(serializeTask);
+    return withLabels(stmts.listTasks.all(listId).map(serializeTask));
   },
 
   getTask(id) {
     const row = stmts.getTask.get(id);
-    return row ? serializeTask(row) : null;
+    return row ? withLabels(serializeTask(row)) : null;
   },
 
-  createTask(listId, { title, notes, description, due, deadline, recurring, parentId }) {
+  createTask(listId, { title, notes, description, due, deadline, recurring, parentId, priority, labelIds }) {
     const list = stmts.getList.get(listId);
     if (!list) return null;
 
@@ -415,6 +509,8 @@ const TaskDb = {
       if (parent.parent_id != null) return null; // parent is already a subtask
     }
 
+    const normDue = normalizeDue(due);
+    const rule = parseRecurRule(recurring);
     const position = stmts.nextTaskPosition.get(listId, parentId ?? null).p;
     const info = stmts.insertTask.run({
       list_id: listId,
@@ -422,14 +518,23 @@ const TaskDb = {
       title,
       notes: notes ?? '',
       description: description ?? '',
-      due: normalizeDue(due),
+      due: normDue,
       deadline: normalizeDue(deadline),
-      recurring: parseRecurRule(recurring),
+      recurring: rule,
+      priority: priority || null,
+      // Anchor the recurrence at the task's due date (or today when undated)
+      // so the ICS feed / calendar projections keep a stable DTSTART.
+      anchor_due: rule ? (normDue || todayStr()) : null,
       status: 'needsAction',
       completed_at: null,
       position,
     });
-    return this.getTask(info.lastInsertRowid);
+    const newId = Number(info.lastInsertRowid);
+    if (labelIds && labelIds.length && !setTaskLabels(newId, labelIds)) {
+      stmts.deleteTask.run(newId); // unknown label id — undo and report failure
+      return null;
+    }
+    return this.getTask(newId);
   },
 
   updateTask(id, fields) {
@@ -446,6 +551,20 @@ const TaskDb = {
     let recurring = existing.recurring || null;
     if (fields.recurring !== undefined) {
       recurring = parseRecurRule(fields.recurring);
+    }
+    let priority = existing.priority || null;
+    if (fields.priority !== undefined) priority = fields.priority || null;
+
+    // Recurrence anchor: captured when a rule is applied, re-captured when
+    // the rule changes, cleared when the rule is removed. An unchanged rule
+    // keeps the existing anchor (stable DTSTART for the ICS feed).
+    let anchor_due = existing.anchor_due || null;
+    if (fields.recurring !== undefined) {
+      if (!recurring) {
+        anchor_due = null;
+      } else if (parseRecurRule(existing.recurring) !== recurring) {
+        anchor_due = due || todayStr();
+      }
     }
 
     // Completion handling.
@@ -485,6 +604,10 @@ const TaskDb = {
 
     const position = fields.position !== undefined ? fields.position : existing.position;
 
+    // Label replacement (the server validates ids beforehand; this is a
+    // safety net — setTaskLabels changes nothing when an id is unknown).
+    if (fields.labelIds !== undefined && !setTaskLabels(id, fields.labelIds)) return null;
+
     stmts.updateTask.run({
       id,
       title,
@@ -493,6 +616,8 @@ const TaskDb = {
       due,
       deadline,
       recurring,
+      priority,
+      anchor_due,
       status,
       completed_at,
       parent_id,
@@ -531,6 +656,26 @@ const TaskDb = {
     return true;
   },
 
+  // ----- labels -----
+  getLabels() {
+    return stmts.listLabels.all();
+  },
+
+  createLabel({ name, color }) {
+    const n = String(name ?? '').trim();
+    if (!n || n.length > 40) return null;
+    const existing = stmts.getLabelByName.get(n);
+    if (existing) return existing; // idempotent: same name -> existing label
+    const c = LABEL_COLORS.includes(color) ? color : LABEL_COLORS[0];
+    const info = stmts.insertLabel.run({ name: n, color: c, created_at: now() });
+    return stmts.getLabel.get(info.lastInsertRowid);
+  },
+
+  deleteLabel(id) {
+    const info = stmts.deleteLabel.run(id);
+    return info.changes > 0;
+  },
+
   // ----- dashboard stats -----
   getStats() {
     const d = new Date();
@@ -551,10 +696,12 @@ const TaskDb = {
       last7.push({ date: key, count: byDay[key] || 0 });
     }
 
-    const upcomingTasks = stmts.upcomingTasks.all().map((r) => ({
-      ...serializeTask(r),
-      listTitle: r.list_title,
-    }));
+    const upcomingTasks = withLabels(
+      stmts.upcomingTasks.all().map((r) => ({
+        ...serializeTask(r),
+        listTitle: r.list_title,
+      }))
+    );
 
     return {
       completed: { total: totals.completed || 0, last7 },
@@ -569,4 +716,4 @@ const TaskDb = {
   },
 };
 
-module.exports = { db, TaskDb, parseRecurRule, isValidDateOnly };
+module.exports = { db, TaskDb, parseRecurRule, isValidDateOnly, LABEL_COLORS, PRIORITIES };

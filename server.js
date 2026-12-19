@@ -5,9 +5,9 @@
  *
  *   GET    /api/health
  *   GET    /api/tasklists
- *   POST   /api/tasklists                      { title }
+ *   POST   /api/tasklists                      { title, color? }
  *   GET    /api/tasklists/:id
- *   PATCH  /api/tasklists/:id                   { title? }
+ *   PATCH  /api/tasklists/:id                   { title?, color? }  (color:null clears)
  *   DELETE /api/tasklists/:id
  *   POST   /api/tasklists/reorder               { ids: [..] }
  *
@@ -21,6 +21,7 @@
  *
  *   GET    /api/labels                          all labels
  *   POST   /api/labels                          { name, color? }  (idempotent on name)
+ *   PATCH  /api/labels/:id                      { name?, color? }
  *   DELETE /api/labels/:id                      removes the label (and its task links)
  *
  *   GET    /api/stats                           dashboard counts + upcoming tasks
@@ -150,6 +151,15 @@ function normalizePriority(value) {
   return PRIORITIES.includes(p) ? p : false;
 }
 
+/** Validate a task-list accent color: undefined = keep/ignore, null = clear,
+ *  otherwise one of LABEL_COLORS. Returns the value, null, or false when invalid. */
+function normalizeListColor(value) {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'string' || !LABEL_COLORS.includes(value)) return false;
+  return value;
+}
+
 /** Validate labelIds: undefined = keep, otherwise an array (max 50) of
  *  positive safe integers that all exist as labels. Returns the array
  *  (deduplicated) or false when invalid. */
@@ -176,9 +186,13 @@ app.get('/api/tasklists', (req, res) => {
 });
 
 app.post('/api/tasklists', (req, res) => {
-  const { title } = req.body || {};
+  const { title, color } = req.body || {};
   if (!requireTitle(title)) return sendError(res, 400, 'Field "title" is required.');
-  const list = TaskDb.createList(title.trim());
+  const c = normalizeListColor(color);
+  if (c === false) {
+    return sendError(res, 400, `Field "color" must be one of: ${LABEL_COLORS.join(', ')}.`);
+  }
+  const list = TaskDb.createList(title.trim(), c);
   res.status(201).json(list);
 });
 
@@ -199,11 +213,18 @@ app.get('/api/tasklists/:id', (req, res) => {
 app.patch('/api/tasklists/:id', (req, res) => {
   const id = requireRouteId(req, res);
   if (id === null) return;
-  const { title } = req.body || {};
+  const { title, color } = req.body || {};
   if (title !== undefined && !requireTitle(title)) {
     return sendError(res, 400, 'Field "title" must be a non-empty string.');
   }
-  const list = TaskDb.updateList(id, { title: title !== undefined ? title.trim() : undefined });
+  const c = normalizeListColor(color);
+  if (c === false) {
+    return sendError(res, 400, `Field "color" must be one of: ${LABEL_COLORS.join(', ')} or null.`);
+  }
+  const list = TaskDb.updateList(id, {
+    title: title !== undefined ? title.trim() : undefined,
+    color: c,
+  });
   if (!list) return sendError(res, 404, 'Task list not found.');
   res.json(list);
 });
@@ -386,6 +407,25 @@ app.post('/api/labels', (req, res) => {
   const label = TaskDb.createLabel({ name, color });
   if (!label) return sendError(res, 400, 'Invalid label.');
   res.status(201).json(label);
+});
+
+app.patch('/api/labels/:id', (req, res) => {
+  const id = requireRouteId(req, res);
+  if (id === null) return;
+  const { name, color } = req.body || {};
+  if (name === undefined && color === undefined) {
+    return sendError(res, 400, 'Provide "name" and/or "color" to update.');
+  }
+  const result = TaskDb.updateLabel(id, { name, color });
+  if (!result.ok) {
+    if (result.code === 404) return sendError(res, 404, 'Label not found.');
+    if (result.code === 409) return sendError(res, 409, 'Another label with that name already exists.');
+    if (result.reason === 'name') {
+      return sendError(res, 400, 'Field "name" must be a non-empty string of at most 40 characters.');
+    }
+    return sendError(res, 400, `Field "color" must be one of: ${LABEL_COLORS.join(', ')}.`);
+  }
+  res.json(result.label);
 });
 
 app.delete('/api/labels/:id', (req, res) => {

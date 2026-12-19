@@ -13,6 +13,8 @@
     recurDraft: {},       // taskId -> in-progress custom recurrence draft { freq, interval, weekdays, monthDay }
     showCompleted: true,
     labels: [],           // all labels [{id,name,color}]
+    labelFilterId: null,  // sidebar label filter for the current list (null = off)
+    manageTab: 'lists',   // manage modal: 'lists' | 'labels'
     calYear: null,        // calendar view: displayed month (1-based month)
     calMonth: null,
     calData: null,        // last /api/calendar response for the day panel
@@ -45,6 +47,10 @@
     repeat: '<svg class="icon" viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg>',
     deadline: '<svg class="icon" viewBox="0 0 24 24"><path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z"/></svg>',
   };
+
+  // Client-side copy of the server palette (db.js LABEL_COLORS) for the
+  // color-dot pickers in the manage modal.
+  const LABEL_COLORS = ['red', 'orange', 'amber', 'green', 'teal', 'blue', 'purple', 'pink'];
 
   async function api(path, options = {}) {
     const res = await fetch(path, {
@@ -156,6 +162,7 @@
     state.selectedListId = id;
     state.expandedTaskId = null;
     state.recurDraft = {};
+    state.labelFilterId = null; // the filter belongs to the list you were on
     renderView();
     renderSidebar();
     await loadTasks();
@@ -537,9 +544,36 @@
 
       item.append(name, count, actions);
       item.addEventListener('click', () => selectList(list.id));
-      makeDraggable(item, 'list', list.id, null);
+      // Reordering is disabled while a label filter is active: the flat
+      // positions would be rewritten from a partial view.
+      if (!state.labelFilterId) makeDraggable(item, 'list', list.id, null);
       container.appendChild(item);
     }
+    renderLabelItems();
+  }
+
+  function renderLabelItems() {
+    const container = $('#labelItems');
+    container.innerHTML = '';
+    for (const label of state.labels) {
+      const item = el('div', { class: 'list-item label-item' + (label.id === state.labelFilterId ? ' active' : '') });
+      item.dataset.id = label.id;
+      item.appendChild(el('span', { class: 'label-dot label-' + label.color }));
+      item.appendChild(el('span', { class: 'list-name' }, label.name));
+      item.title = label.id === state.labelFilterId ? 'Clear filter' : `Filter this list by “${label.name}”`;
+      item.addEventListener('click', () => toggleLabelFilter(label.id));
+      container.appendChild(item);
+    }
+  }
+
+  function toggleLabelFilter(id) {
+    if (state.selectedListId == null) return; // no list selected — nothing to filter
+    state.labelFilterId = state.labelFilterId === id ? null : id;
+    state.view = 'list';
+    state.expandedTaskId = null;
+    renderView();
+    renderSidebar();
+    renderTasks();
   }
 
   function iconButton(svg, title, onClick) {
@@ -616,12 +650,187 @@
     });
   }
 
-  async function createList() {
-    const title = prompt('New list name:', 'My Tasks');
-    if (!title || !title.trim()) return;
-    const list = await api('/api/tasklists', { method: 'POST', body: { title: title.trim() } });
-    await loadLists();
-    await selectList(list.id);
+  // ---- manage modal: task lists + labels ----
+  let manageNewListColor = null;       // null = no color
+  let manageNewLabelColor = LABEL_COLORS[0];
+  let manageRenameActive = false;      // blocks modal-level Escape during inline rename
+
+  function openManageModal(tab) {
+    state.manageTab = tab === 'labels' ? 'labels' : 'lists';
+    manageNewListColor = null;
+    manageNewLabelColor = LABEL_COLORS[0];
+    $('#newListTitle').value = '';
+    $('#newLabelName').value = '';
+    drawCreateListDots();
+    drawCreateLabelDots();
+    switchManageTab();
+    renderManageLists();
+    renderManageLabels();
+    $('#manageScrim').hidden = false;
+    (state.manageTab === 'labels' ? $('#newLabelName') : $('#newListTitle')).focus();
+  }
+
+  function closeManageModal() {
+    $('#manageScrim').hidden = true;
+  }
+
+  function switchManageTab() {
+    const lists = state.manageTab === 'lists';
+    $('#tabListsBtn').classList.toggle('on', lists);
+    $('#tabLabelsBtn').classList.toggle('on', !lists);
+    $('#tabListsBtn').setAttribute('aria-selected', String(lists));
+    $('#tabLabelsBtn').setAttribute('aria-selected', String(!lists));
+    $('#paneLists').hidden = !lists;
+    $('#paneLabels').hidden = lists;
+  }
+
+  function drawCreateListDots() {
+    buildColorDots($('#newListColorDots'), [null, ...LABEL_COLORS], () => manageNewListColor, (c) => {
+      manageNewListColor = c;
+      drawCreateListDots();
+    });
+  }
+
+  function drawCreateLabelDots() {
+    buildColorDots($('#newLabelColorDots'), LABEL_COLORS, () => manageNewLabelColor, (c) => {
+      manageNewLabelColor = c;
+      drawCreateLabelDots();
+    });
+  }
+
+  // Renders a row of color-dot radio buttons. `colors` may include null
+  // ("no color", lists only); the selected dot gets the .sel class.
+  function buildColorDots(container, colors, getSel, onPick) {
+    container.innerHTML = '';
+    for (const color of colors) {
+      const dot = el('button', {
+        type: 'button',
+        class: (color ? 'color-dot label-' + color : 'color-dot color-none') + (getSel() === color ? ' sel' : ''),
+        title: color || 'No color',
+        'aria-label': color ? `${color} color` : 'No color',
+      });
+      dot.addEventListener('click', () => onPick(color));
+      container.appendChild(dot);
+    }
+  }
+
+  // One row in a manage pane: name (click to rename), inline recolor dots,
+  // delete. opts: { name, color, allowNone, maxlength, rerender,
+  //                 onRename(title), onColor(color|null), onDelete() }
+  function manageRow(opts) {
+    const row = el('div', { class: 'manage-row' });
+
+    const name = el('span', { class: 'manage-row-name', title: 'Click to rename' }, opts.name);
+    name.addEventListener('click', () => startManageRename(name, opts));
+    row.appendChild(name);
+
+    const dots = el('span', { class: 'manage-row-dots' });
+    buildColorDots(dots, opts.allowNone ? [null, ...LABEL_COLORS] : LABEL_COLORS, () => opts.color, async (c) => {
+      if (c === opts.color) return;
+      try { await opts.onColor(c); } catch (err) { toast(err.message); }
+      opts.rerender(); // refresh the .sel ring to match the saved color
+    });
+    row.appendChild(dots);
+
+    row.appendChild(iconButton(ICONS.trash, 'Delete', async (e) => {
+      e.stopPropagation();
+      try { await opts.onDelete(); } catch (err) { toast(err.message); }
+    }));
+    return row;
+  }
+
+  // Inline rename inside a manage row — same commit-on-blur pattern as
+  // startRenameList, with a guard so the modal's Escape handler leaves
+  // an in-flight rename alone.
+  function startManageRename(nameEl, opts) {
+    if (nameEl.dataset.editing) return;
+    nameEl.dataset.editing = '1';
+    manageRenameActive = true;
+    const input = el('input', { class: 'manage-rename-input', value: opts.name, maxlength: String(opts.maxlength || 80) });
+    nameEl.replaceWith(input);
+    input.focus();
+    input.select();
+
+    let settled = false;
+    const finish = async (save) => {
+      if (settled) return;
+      settled = true;
+      manageRenameActive = false;
+      const v = input.value.trim();
+      if (save && v && v !== opts.name) {
+        try { await opts.onRename(v); } catch (err) { toast(err.message); }
+      }
+      opts.rerender();
+    };
+    input.addEventListener('blur', () => finish(true));
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); input.blur(); }
+      if (e.key === 'Escape') { e.stopPropagation(); finish(false); }
+    });
+  }
+
+  function renderManageLists() {
+    const container = $('#manageListItems');
+    container.innerHTML = '';
+    for (const list of state.lists) {
+      container.appendChild(manageRow({
+        name: list.title,
+        color: list.color ?? null,
+        allowNone: true,
+        maxlength: 80,
+        rerender: renderManageLists,
+        onRename: async (title) => {
+          await api(`/api/tasklists/${list.id}`, { method: 'PATCH', body: { title } });
+          await loadLists();
+        },
+        onColor: async (color) => {
+          await api(`/api/tasklists/${list.id}`, { method: 'PATCH', body: { color } });
+          await loadLists();
+        },
+        onDelete: async () => {
+          await deleteList(list);
+          renderManageLists();
+        },
+      }));
+    }
+  }
+
+  function renderManageLabels() {
+    const container = $('#manageLabelItems');
+    container.innerHTML = '';
+    for (const label of state.labels) {
+      container.appendChild(manageRow({
+        name: label.name,
+        color: label.color,
+        allowNone: false,
+        maxlength: 40,
+        rerender: renderManageLabels,
+        onRename: async (name) => {
+          await api(`/api/labels/${label.id}`, { method: 'PATCH', body: { name } });
+          await afterLabelChange();
+        },
+        onColor: async (color) => {
+          await api(`/api/labels/${label.id}`, { method: 'PATCH', body: { color } });
+          await afterLabelChange();
+        },
+        onDelete: async () => {
+          const ok = confirm(`Delete the label "${label.name}"? It will be removed from every task that uses it. This cannot be undone.`);
+          if (!ok) return;
+          await api(`/api/labels/${label.id}`, { method: 'DELETE' });
+          if (state.labelFilterId === label.id) state.labelFilterId = null;
+          await afterLabelChange();
+        },
+      }));
+    }
+  }
+
+  // After any label mutation: refresh sidebar, the current list's task
+  // chips, and the modal pane.
+  async function afterLabelChange() {
+    await loadLabels();
+    renderSidebar();
+    await loadTasks();
+    renderManageLabels();
   }
 
   async function deleteList(list) {
@@ -656,9 +865,17 @@
     openContainer.innerHTML = '';
     completedContainer.innerHTML = '';
 
-    const topLevel = state.tasks.filter((t) => t.parentId == null);
+    // Label filter (list view only): keep top-level tasks that carry the
+    // selected label; subtasks ride along with their (visible) parent.
+    const filterActive = state.view === 'list' && state.labelFilterId != null;
+    let topLevel = state.tasks.filter((t) => t.parentId == null);
+    if (filterActive) {
+      topLevel = topLevel.filter((t) => (t.labels || []).some((l) => l.id === state.labelFilterId));
+    }
     const open = topLevel.filter((t) => t.status !== 'completed');
     const completed = topLevel.filter((t) => t.status === 'completed');
+
+    renderFilterBar(filterActive);
 
     for (const task of open) openContainer.appendChild(renderTask(task));
     for (const task of completed) completedContainer.appendChild(renderTask(task));
@@ -676,11 +893,35 @@
       $('#completedSection').classList.toggle('open', state.showCompleted);
     }
 
-    // Empty state: no tasks at all in this list
-    const empty = state.tasks.length === 0;
+    // Empty state: either the list is empty, or the label filter matched
+    // nothing (different copy for each).
+    const filteredOut = filterActive && state.tasks.length > 0 && open.length + completed.length === 0;
+    const empty = state.tasks.length === 0 || filteredOut;
     $('#emptyState').hidden = !empty;
+    if (filteredOut) {
+      $('#emptyState .empty-title').textContent = 'No tasks match this label';
+      $('#emptyState .empty-sub').textContent = 'Click the label in the sidebar again to clear the filter.';
+    } else if (state.tasks.length === 0) {
+      $('#emptyState .empty-title').textContent = 'You have no tasks';
+      $('#emptyState .empty-sub').textContent = 'Add your first task below.';
+    }
 
-    $('#clearCompletedBtn').style.visibility = hasCompleted ? 'visible' : 'hidden';
+    // "Clear completed" would wipe completed tasks outside the filter too,
+    // so hide it while filtering.
+    $('#clearCompletedBtn').style.visibility = hasCompleted && !filterActive ? 'visible' : 'hidden';
+  }
+
+  function renderFilterBar(active) {
+    const bar = $('#labelFilterBar');
+    bar.innerHTML = '';
+    const label = active ? labelById(state.labelFilterId) : null;
+    bar.hidden = !label;
+    if (!label) return;
+    bar.appendChild(el('span', { class: 'filter-bar-text' }, 'Filtered by'));
+    bar.appendChild(el('span', { class: 'label-chip on label-' + label.color }, label.name));
+    const clearBtn = el('button', { class: 'filter-clear', title: 'Clear label filter' }, 'Clear');
+    clearBtn.addEventListener('click', () => toggleLabelFilter(state.labelFilterId));
+    bar.appendChild(clearBtn);
   }
 
   function buildMeta(task) {
@@ -759,7 +1000,10 @@
 
     row.append(checkbox, main, editBtn, caret);
     row.addEventListener('click', () => { if (titleEditActive) return; toggleExpand(task.id); });
-    makeDraggable(row, 'task', task.id, canDropTask);
+    // No drag-reorder while a label filter is active (partial view): the
+    // reorder endpoint assigns flat positions, so hidden tasks sitting
+    // between source and target would be silently rewritten.
+    if (!state.labelFilterId) makeDraggable(row, 'task', task.id, canDropTask);
     wrapper.appendChild(row);
 
     // Subtasks (only one level deep)
@@ -799,7 +1043,8 @@
 
     row.append(checkbox, main);
     row.addEventListener('click', () => toggleExpand(task.id));
-    makeDraggable(row, 'task', task.id, canDropTask);
+    // No drag-reorder while a label filter is active (partial view).
+    if (!state.labelFilterId) makeDraggable(row, 'task', task.id, canDropTask);
     wrapper.appendChild(row);
 
     if (state.expandedTaskId === task.id) {
@@ -1288,7 +1533,43 @@
     $('#newTaskInput').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); addTaskFromBar(); }
     });
-    $('#newListBtn').addEventListener('click', createList);
+    $('#newListBtn').addEventListener('click', () => openManageModal('lists'));
+    $('#manageLabelsBtn').addEventListener('click', () => openManageModal('labels'));
+    $('#tabListsBtn').addEventListener('click', () => { state.manageTab = 'lists'; switchManageTab(); });
+    $('#tabLabelsBtn').addEventListener('click', () => { state.manageTab = 'labels'; switchManageTab(); });
+    $('#manageCloseBtn').addEventListener('click', closeManageModal);
+    $('#manageScrim').addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeManageModal();
+    });
+    $('#createListForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const title = $('#newListTitle').value.trim();
+      if (!title) return;
+      try {
+        const list = await api('/api/tasklists', { method: 'POST', body: { title, color: manageNewListColor } });
+        await loadLists();
+        closeManageModal();
+        await selectList(list.id);
+      } catch (err) { toast(err.message); }
+    });
+    $('#createLabelForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = $('#newLabelName').value.trim();
+      if (!name) return;
+      try {
+        await api('/api/labels', { method: 'POST', body: { name, color: manageNewLabelColor } });
+        $('#newLabelName').value = '';
+        await loadLabels();
+        renderSidebar();
+        renderManageLabels();
+        $('#newLabelName').focus();
+      } catch (err) { toast(err.message); }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || $('#manageScrim').hidden) return;
+      if (manageRenameActive) return; // an inline rename handles its own Escape
+      closeManageModal();
+    });
     $('#dashboardBtn').addEventListener('click', showDashboard);
     $('#focusBtn').addEventListener('click', showFocus);
     $('#calendarBtn').addEventListener('click', showCalendar);
@@ -1329,6 +1610,7 @@
       if (state.view !== 'list' || state.expandedTaskId == null) return;
       const t = e.target;
       if (!(t instanceof Element)) return;
+      if (t.closest('.modal-scrim')) return; // manage modal is on top; don't touch the list behind it
       if (t.closest('.task') || t.closest('.toast')) return;
       if (t.matches('input[type="date"]') || t.closest('.detail-field')) return;
       state.expandedTaskId = null;
@@ -1343,6 +1625,7 @@
     try {
       await loadLists();
       await loadLabels();
+      renderSidebar(); // loadLists() rendered before labels existed; redraw with them
       await loadTasks();
       renderView();
     } catch (err) {

@@ -34,6 +34,12 @@
         <svg viewBox="0 0 24 24" class="icon"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
         <span>New list</span>
       </button>
+      <div class="sidebar-header sidebar-section-labels">Labels</div>
+      <nav class="list-items label-items" id="labelItems"><!-- rendered by app.js --></nav>
+      <button class="new-list-btn" id="manageLabelsBtn" title="Manage labels">
+        <svg viewBox="0 0 24 24" class="icon"><path d="M17.63 5.84C17.27 5.33 16.67 5 16 5L5 5.01C3.9 5.01 3 5.9 3 7v10c0 1.1.9 1.99 2 1.99L16 19c.67 0 1.27-.33 1.63-.84L22 12l-4.37-6.16z"/></svg>
+        <span>Manage labels</span>
+      </button>
     </aside>
     <div class="sidebar-scrim" id="sidebarScrim"></div>
 
@@ -123,6 +129,7 @@
       </section>
 
       <section class="task-area" id="taskArea">
+        <div class="label-filter-bar" id="labelFilterBar" hidden></div>
         <div class="tasks-open" id="tasksOpen"></div>
 
         <div class="completed-section" id="completedSection" hidden>
@@ -151,6 +158,44 @@
   </div>
 
   <div class="toast" id="toast" hidden></div>
+
+  <!-- Manage modal: task lists + labels -->
+  <div class="modal-scrim" id="manageScrim" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="manageTitle">
+      <header class="modal-head">
+        <h2 id="manageTitle">Manage</h2>
+        <button class="icon-btn" id="manageCloseBtn" title="Close" aria-label="Close">
+          <svg viewBox="0 0 24 24" class="icon"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </header>
+      <div class="modal-tabs" role="tablist" aria-label="Manage sections">
+        <button class="modal-tab on" id="tabListsBtn" role="tab" aria-selected="true" aria-controls="paneLists">Task lists</button>
+        <button class="modal-tab" id="tabLabelsBtn" role="tab" aria-selected="false" aria-controls="paneLabels">Labels</button>
+      </div>
+      <div class="modal-body">
+        <section class="modal-pane" id="paneLists" role="tabpanel">
+          <form class="manage-create" id="createListForm" autocomplete="off">
+            <input type="text" class="manage-input" id="newListTitle" placeholder="New task list" maxlength="80" />
+            <div class="manage-create-row">
+              <div class="color-dots" id="newListColorDots" role="radiogroup" aria-label="List color"></div>
+              <button type="submit" class="manage-submit">Create</button>
+            </div>
+          </form>
+          <div class="manage-list" id="manageListItems"><!-- rendered by app.js --></div>
+        </section>
+        <section class="modal-pane" id="paneLabels" role="tabpanel" hidden>
+          <form class="manage-create" id="createLabelForm" autocomplete="off">
+            <input type="text" class="manage-input" id="newLabelName" placeholder="New label" maxlength="40" />
+            <div class="manage-create-row">
+              <div class="color-dots" id="newLabelColorDots" role="radiogroup" aria-label="Label color"></div>
+              <button type="submit" class="manage-submit">Create</button>
+            </div>
+          </form>
+          <div class="manage-list" id="manageLabelItems"><!-- rendered by app.js --></div>
+        </section>
+      </div>
+    </div>
+  </div>
 
   <script src="app.js"></script>
 </body>

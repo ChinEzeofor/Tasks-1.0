@@ -96,6 +96,12 @@ db.exec(`
   );
 `);
 
+// Phase 6: task lists get an optional accent color (same palette as labels).
+const listCols = db.prepare('PRAGMA table_info(task_lists)').all().map((c) => c.name);
+if (!listCols.includes('color')) {
+  db.exec('ALTER TABLE task_lists ADD COLUMN color TEXT');
+}
+
 // Ensure a sensible default list exists on first run.
 const listCount = db.prepare('SELECT COUNT(*) AS n FROM task_lists').get().n;
 if (listCount === 0) {
@@ -257,6 +263,7 @@ function serializeList(row, taskCounts) {
   return {
     id: row.id,
     title: row.title,
+    color: row.color ?? null,
     position: row.position,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -272,9 +279,10 @@ const stmts = {
   // --- task lists ---
   listLists: db.prepare('SELECT * FROM task_lists ORDER BY position ASC, id ASC'),
   getList: db.prepare('SELECT * FROM task_lists WHERE id = ?'),
-  insertList: db.prepare('INSERT INTO task_lists (title, position) VALUES (?, ?)'),
+  insertList: db.prepare('INSERT INTO task_lists (title, position, color) VALUES (?, ?, ?)'),
   nextListPosition: db.prepare('SELECT COALESCE(MAX(position), 0) + 1 AS p FROM task_lists'),
   updateListTitle: db.prepare("UPDATE task_lists SET title = ?, updated_at = ? WHERE id = ?"),
+  updateListColor: db.prepare('UPDATE task_lists SET color = ?, updated_at = ? WHERE id = ?'),
   updateListPosition: db.prepare('UPDATE task_lists SET position = ?, updated_at = ? WHERE id = ?'),
   deleteList: db.prepare('DELETE FROM task_lists WHERE id = ?'),
   listCounts: db.prepare(`
@@ -323,6 +331,8 @@ const stmts = {
   getLabel: db.prepare('SELECT * FROM labels WHERE id = ?'),
   getLabelByName: db.prepare('SELECT * FROM labels WHERE name = ? COLLATE NOCASE'),
   insertLabel: db.prepare('INSERT INTO labels (name, color, created_at) VALUES (@name, @color, @created_at)'),
+  updateLabelName: db.prepare('UPDATE labels SET name = ? WHERE id = ?'),
+  updateLabelColor: db.prepare('UPDATE labels SET color = ? WHERE id = ?'),
   deleteLabel: db.prepare('DELETE FROM labels WHERE id = ?'),
   allTaskLabels: db.prepare(`
     SELECT tl.task_id AS task_id, l.id AS label_id, l.name, l.color
@@ -489,17 +499,23 @@ const TaskDb = {
     return serializeList(row, counts);
   },
 
-  createList(title) {
+  createList(title, color) {
     const position = stmts.nextListPosition.get().p;
-    const info = stmts.insertList.run(title, position);
+    const c = LABEL_COLORS.includes(color) ? color : null;
+    const info = stmts.insertList.run(title, position, c);
     return this.getList(info.lastInsertRowid);
   },
 
-  updateList(id, { title }) {
+  updateList(id, { title, color }) {
     const existing = stmts.getList.get(id);
     if (!existing) return null;
     if (title !== undefined) {
       stmts.updateListTitle.run(title, now(), id);
+    }
+    if (color !== undefined) {
+      // null clears the color; anything not in the palette is ignored.
+      const c = color === null ? null : (LABEL_COLORS.includes(color) ? color : existing.color);
+      stmts.updateListColor.run(c, now(), id);
     }
     return this.getList(id);
   },
@@ -700,6 +716,33 @@ const TaskDb = {
     const c = LABEL_COLORS.includes(color) ? color : LABEL_COLORS[0];
     const info = stmts.insertLabel.run({ name: n, color: c, created_at: now() });
     return stmts.getLabel.get(info.lastInsertRowid);
+  },
+
+  /** Rename and/or recolor a label.
+   *  Returns:
+   *    { ok: true,  label }        — updated
+   *    { ok: false, code: 404 }    — no such label
+   *    { ok: false, code: 400, reason: 'name' }   — invalid name (empty / >40)
+   *    { ok: false, code: 409, reason: 'name' }   — name taken by another label
+   *    { ok: false, code: 400, reason: 'color' }  — color not in the palette */
+  updateLabel(id, { name, color }) {
+    const existing = stmts.getLabel.get(id);
+    if (!existing) return { ok: false, code: 404 };
+    // Validate everything before writing anything: a rejected color must not
+    // leave a half-applied rename behind (and vice versa).
+    if (color !== undefined && !LABEL_COLORS.includes(color)) {
+      return { ok: false, code: 400, reason: 'color' };
+    }
+    let n = null;
+    if (name !== undefined) {
+      n = String(name ?? '').trim();
+      if (!n || n.length > 40) return { ok: false, code: 400, reason: 'name' };
+      const clash = stmts.getLabelByName.get(n);
+      if (clash && clash.id !== id) return { ok: false, code: 409, reason: 'name' };
+    }
+    if (n !== null) stmts.updateLabelName.run(n, id);
+    if (color !== undefined) stmts.updateLabelColor.run(color, id);
+    return { ok: true, label: stmts.getLabel.get(id) };
   },
 
   deleteLabel(id) {

@@ -3,6 +3,20 @@
 A web app replica of Google Tasks: multiple task lists, tasks with due dates,
 notes, and one level of subtasks, with a real SQLite database behind a REST API.
 
+## Design principles
+
+**Simplicity first.** The app should feel like something anyone can pick up
+and use within seconds — Apple/Google-style restraint: a small, obvious
+initial surface (lists, tasks, due dates), generous whitespace, and no power
+feature in the way. Everything advanced — the recurrence grammar, ICS export,
+label filtering, focus mode — is available but revealed one click at a time
+(progressive disclosure). New features are judged by whether they keep the
+first minute simple, not by how powerful they are.
+
+**Your data, your control.** No analytics, no telemetry, no external requests
+(the app's CSP blocks them). Export-my-data, delete-my-data and an optional
+opt-in diagnostics flow are planned (see Roadmap).
+
 ## Stack
 
 - **Backend:** Node.js + Express 4, `better-sqlite3` (file-based SQLite DB)
@@ -30,6 +44,7 @@ Tests:
 npm test           # recurrence rule parser unit tests (no server needed)
 npm run test:api   # recurrence integration tests (server must be running)
 node test-security.js  # input-validation / security regression suite
+node smoke-phase6.js   # Phase 6 API smoke test — labels, list colors (server must be running)
 ```
 
 ## Features
@@ -78,6 +93,15 @@ node test-security.js  # input-validation / security regression suite
   within their parent) and sidebar lists, with visual drop indicators
 - Labels UI — colored chips on tasks, toggleable from the detail editor;
   priority (P1/P2/P3) settable as a one-click pill row
+- Manage modal — one tabbed dialog ("Task lists" / "Labels") to create,
+  rename, recolor and delete lists and labels. Lists take an optional accent
+  color (managed here; the sidebar rows stay neutral); labels pick from an
+  8-color palette (red → pink)
+- Label filtering — click a label in the sidebar to filter the current list
+  down to tasks carrying it (subtasks ride along with their parent); click it
+  again, or use the filter bar's Clear, to undo. Drag-reorder and "Clear
+  completed" are disabled while a filter is active, so flat positions can't
+  be rewritten from a partial view
 - iCal / ICS — subscribe to a live calendar feed of all dated open tasks
   (`/calendar.ics`), and export any single task as an `.ics` file from its
   detail editor. See "Calendar subscription" below
@@ -94,9 +118,9 @@ All endpoints under `/api/`, JSON in/out. Errors are
 | Method | Path | Description |
 |---|---|---|
 | GET | `/health` | health check |
-| GET | `/tasklists` | list task lists (with open task counts) |
-| POST | `/tasklists` | create list `{ title }` |
-| PATCH | `/tasklists/:id` | update `{ title? }` |
+| GET | `/tasklists` | list task lists (with open task counts and accent color) |
+| POST | `/tasklists` | create list `{ title, color? }` |
+| PATCH | `/tasklists/:id` | update `{ title?, color? }` (`color: null` clears) |
 | DELETE | `/tasklists/:id` | delete list + its tasks |
 | DELETE | `/tasklists/:id/cleartasks` | delete completed tasks in a list |
 | POST | `/tasklists/reorder` | reorder `{ ids: [...] }` |
@@ -111,6 +135,7 @@ All endpoints under `/api/`, JSON in/out. Errors are
 | GET | `/calendar?year=&month=` | month grid — per-day events: stored due dates, deadline markers, and projected ghost occurrences of recurring tasks |
 | GET | `/labels` | all labels `{ id, name, color }` |
 | POST | `/labels` | create label `{ name, color? }` — idempotent on name (case-insensitive) |
+| PATCH | `/labels/:id` | update label `{ name?, color? }` — 409 if the name clashes with another label |
 | DELETE | `/labels/:id` | delete label and its task links |
 
 Non-`/api/` endpoints:
@@ -170,6 +195,27 @@ Each task also exports individually — the detail editor has an
 as a downloadable `task-<id>.ics`. Feed and export always agree on UIDs,
 so re-importing replaces rather than duplicates.
 
+## Roadmap
+
+Planned, in rough order of intent — not a schedule:
+
+- **Privacy & data control** — "Export my data" (full JSON dump) and
+  "Delete my data" (wipes everything, permanently). Diagnostics and
+  analytics stay strictly opt-in from day one. A "Report a problem" button
+  where the user reviews and chooses to send whatever they provide —
+  nothing is ever collected or transmitted without explicit permission,
+  and the privacy policy will say so.
+- **Calendar interop** — the ICS feed is read-only. Two-way sync (tasks
+  living correctly in Google Calendar, with smart placement) needs Google
+  sync via OAuth; Apple offers no public calendar API (CalDAV only).
+  Roadmap until then.
+- **UI polish** — sidebar collapse to an icon rail on desktop, chart
+  count-up animations, calendar quick-view modal, day-of-week circle
+  picker for weekly recurrence, subscription settings, dashboard greeting
+  and rotating quotes, priority ring graph.
+- **Other platforms** — Apple Watch and Apple TV / Google TV apps are way
+  later. The web app adapts to every screen size today.
+
 ## Project layout
 
 ```
@@ -181,6 +227,7 @@ google-tasks-clone/
 ├── test-recur.js     recurrence parser unit tests (npm test)
 ├── test-api-recur.js recurrence API tests (npm run test:api)
 ├── test-security.js  input-validation / security regression suite
+├── smoke-phase6.js   Phase 6 API smoke test (needs a running server)
 ├── public/           frontend (index.html, styles.css, app.js, fonts/)
 └── data/             tasks.db lives here (gitignored)
 ```

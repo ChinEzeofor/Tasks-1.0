@@ -29,6 +29,7 @@ Tests:
 ```bash
 npm test           # recurrence rule parser unit tests (no server needed)
 npm run test:api   # recurrence integration tests (server must be running)
+node test-security.js  # input-validation / security regression suite
 ```
 
 ## Features
@@ -40,9 +41,16 @@ npm run test:api   # recurrence integration tests (server must be running)
   default, and an icon button reveals one more property (due → deadline →
   repeat → description → notes) per click
 - Light / dark theme — toggle in the topbar, follows the OS preference by
-  default, choice persisted in localStorage. Styled with Vercel's Geist
-  design tokens and the self-hosted Geist font (`public/fonts/`, no build
-  step or runtime dependency)
+  default, choice persisted in localStorage. Styled after the t0ggles /
+  cladd design system: hairline-bordered surfaces over an oklch gray ramp,
+  a lime accent (`#d7ff38`), Geist for UI text and Geist Mono for meta
+  info (dates, counts, labels) — both fonts self-hosted in
+  `public/fonts/`, no build step or runtime dependency
+- Priorities (P1 / P2 / P3) and colored labels on tasks — settable via the
+  API (`priority`, `labelIds`); label CRUD under `/api/labels`
+- Recurrence anchoring — when a recurring task's rule changes, its due
+  date re-anchors from the current due date (or today), so completing an
+  occurrence always projects the next one from a stable base
 - Complete / uncomplete via circular checkboxes; collapsible "Completed"
   section with count
 - Due dates and deadlines with overdue highlighting (red) and "Today"
@@ -77,17 +85,22 @@ All endpoints under `/api/`, JSON in/out. Errors are
 | DELETE | `/tasklists/:id/cleartasks` | delete completed tasks in a list |
 | POST | `/tasklists/reorder` | reorder `{ ids: [...] }` |
 | GET | `/tasklists/:id/tasks` | all tasks in a list |
-| POST | `/tasklists/:id/tasks` | create task `{ title, notes?, description?, due?, deadline?, recurring?, parentId? }` |
+| POST | `/tasklists/:id/tasks` | create task `{ title, notes?, description?, due?, deadline?, recurring?, parentId?, priority?, labelIds? }` |
 | GET | `/tasks/:id` | fetch one task |
-| PATCH | `/tasks/:id` | update any of `title, notes, description, due, deadline, recurring, status, completed, parentId, position` |
+| PATCH | `/tasks/:id` | update any of `title, notes, description, due, deadline, recurring, status, completed, parentId, position, priority, labelIds` |
 | DELETE | `/tasks/:id` | delete task (+ subtasks) |
 | POST | `/tasks/reorder` | reorder `{ ids: [...] }` |
 | GET | `/stats` | dashboard stats — open/completed counts, last-7-days completion series, upcoming tasks |
+| GET | `/labels` | all labels `{ id, name, color }` |
+| POST | `/labels` | create label `{ name, color? }` — idempotent on name (case-insensitive) |
+| DELETE | `/labels/:id` | delete label and its task links |
 
 Task shape: `{ id, title, notes, description, due, deadline, recurring,
 status: "needsAction" | "completed", completedAt, parentId, position,
-listId, createdAt, updatedAt }`.
-`due` and `deadline` are `YYYY-MM-DD` or null. `recurring` is null or a
+listId, priority, labelIds, anchorDue, createdAt, updatedAt }`.
+`due` and `deadline` are `YYYY-MM-DD` or null. `priority` is null or
+`P1 | P2 | P3`. `labelIds` is an array of existing label ids.
+`recurring` is null or a
 rule of the form `FREQ[:INTERVAL][@SPEC]`:
 
 - `FREQ` — `daily | weekly | monthly | yearly`

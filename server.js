@@ -24,11 +24,18 @@
  *   DELETE /api/labels/:id                      removes the label (and its task links)
  *
  *   GET    /api/stats                           dashboard counts + upcoming tasks
+ *
+ *   GET    /api/focus                           open tasks due today or earlier
+ *   GET    /api/calendar?year=YYYY&month=M      month grid + events (ghost projections included)
+ *
+ *   GET    /calendar.ics                        subscribable iCal feed (open tasks, RRULEs)
+ *   GET    /api/tasks/:id.ics                   single-task calendar export
  */
 
 const path = require('path');
 const express = require('express');
 const { TaskDb, parseRecurRule, isValidDateOnly, LABEL_COLORS, PRIORITIES } = require('./db');
+const { buildCalendarIcs } = require('./ics');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -276,6 +283,18 @@ app.post('/api/tasklists/:id/tasks', (req, res) => {
   res.status(201).json(task);
 });
 
+// NOTE: registered before '/api/tasks/:id' so "5.ics" is not swallowed by
+// the :id route (which would then fail id validation).
+app.get('/api/tasks/:id.ics', (req, res) => {
+  const id = requireRouteId(req, res);
+  if (id === null) return;
+  const task = TaskDb.getTask(id);
+  if (!task) return sendError(res, 404, 'Task not found.');
+  res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="task-${id}.ics"`);
+  res.send(buildCalendarIcs([task], task.title));
+});
+
 app.get('/api/tasks/:id', (req, res) => {
   const id = requireRouteId(req, res);
   if (id === null) return;
@@ -380,6 +399,29 @@ app.delete('/api/labels/:id', (req, res) => {
 // --- dashboard stats ---------------------------------------------------------
 app.get('/api/stats', (req, res) => {
   res.json(TaskDb.getStats());
+});
+
+// --- focus mode -----------------------------------------------------------------
+app.get('/api/focus', (req, res) => {
+  res.json(TaskDb.getFocusTasks());
+});
+
+// --- calendar month view ---------------------------------------------------------
+app.get('/api/calendar', (req, res) => {
+  const year = Number(req.query.year);
+  const month = Number(req.query.month);
+  const result = TaskDb.getCalendarMonth(year, month);
+  if (!result) {
+    return sendError(res, 400, 'Query params "year" (1970-9999) and "month" (1-12) are required.');
+  }
+  res.json(result);
+});
+
+// --- iCal: subscribable feed (must precede the SPA fallback below) ---------------
+app.get('/calendar.ics', (req, res) => {
+  res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+  res.setHeader('Content-Disposition', 'inline; filename="tasks.ics"');
+  res.send(buildCalendarIcs(TaskDb.getIcsTasks(), 'Tasks'));
 });
 
 // --- fallback: send the SPA for any non-API route --------------------------

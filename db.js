@@ -355,6 +355,37 @@ const stmts = {
     ORDER BY t.due ASC, t.id ASC
     LIMIT 20
   `),
+
+  // --- focus mode (open tasks due or due-by-deadline today or earlier) ---
+  focusTasks: db.prepare(`
+    SELECT t.*, tl.title AS list_title
+    FROM tasks t JOIN task_lists tl ON tl.id = t.list_id
+    WHERE t.status != 'completed'
+      AND ((t.due IS NOT NULL AND t.due <= @today)
+        OR (t.deadline IS NOT NULL AND t.deadline <= @today))
+    ORDER BY t.due IS NULL, t.due ASC,
+             CASE t.priority WHEN 'P1' THEN 0 WHEN 'P2' THEN 1 WHEN 'P3' THEN 2 ELSE 3 END,
+             t.id ASC
+    LIMIT 100
+  `),
+
+  // --- calendar month view: open top-level tasks that can land on a day ---
+  calendarOpenTasks: db.prepare(`
+    SELECT t.*, tl.title AS list_title
+    FROM tasks t JOIN task_lists tl ON tl.id = t.list_id
+    WHERE t.status != 'completed' AND t.parent_id IS NULL
+      AND (t.due IS NOT NULL OR t.deadline IS NOT NULL OR t.anchor_due IS NOT NULL)
+    ORDER BY t.id ASC
+  `),
+
+  // --- ICS feed: every open task that has at least one date ---
+  icsTasks: db.prepare(`
+    SELECT t.*, tl.title AS list_title
+    FROM tasks t JOIN task_lists tl ON tl.id = t.list_id
+    WHERE t.status != 'completed'
+      AND (t.due IS NOT NULL OR t.anchor_due IS NOT NULL OR t.deadline IS NOT NULL)
+    ORDER BY t.due IS NULL, t.due ASC, t.id ASC
+  `),
 };
 
 // ---------------------------------------------------------------------------
@@ -713,6 +744,87 @@ const TaskDb = {
       },
       upcomingTasks,
     };
+  },
+
+  // ----- focus mode -----
+  /** Open tasks due (or deadline-due) today or earlier, across all lists,
+   *  ordered: dated first, then by priority (P1..P3), then id. */
+  getFocusTasks() {
+    return withLabels(
+      stmts.focusTasks.all({ today: todayStr() }).map((r) => ({
+        ...serializeTask(r),
+        listTitle: r.list_title,
+      }))
+    );
+  },
+
+  // ----- ICS feed -----
+  /** Every open task with at least one date, for the subscribable feed and
+   *  per-task export. Labels attached for CATEGORIES. */
+  getIcsTasks() {
+    return withLabels(stmts.icsTasks.all().map(serializeTask));
+  },
+
+  // ----- calendar month view -----
+  /** Build the calendar grid for a month (`month` is 1-based).
+   *  Returns a Sunday-start grid of 4–6 weeks plus every event landing on a
+   *  visible day:
+   *    kind 'due'      — a stored due date (solid bar)
+   *    kind 'deadline' — a stored deadline (flag marker)
+   *    kind 'ghost'    — a projected future occurrence of a recurring task
+   *                       (read-only; the stored date itself is skipped
+   *                       because it already appears as a solid bar)
+   *  Returns null when year/month are out of range. */
+  getCalendarMonth(year, month) {
+    if (!Number.isInteger(year) || year < 1970 || year > 9999) return null;
+    if (!Number.isInteger(month) || month < 1 || month > 12) return null;
+
+    const fmt = (dt) =>
+      `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    const first = new Date(year, month - 1, 1);
+    const gridStart = new Date(year, month - 1, 1 - first.getDay()); // Sunday on/before the 1st
+    const weeks = Math.ceil((first.getDay() + new Date(year, month, 0).getDate()) / 7);
+    const gridEnd = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + weeks * 7 - 1);
+    const startStr = fmt(gridStart);
+    const endStr = fmt(gridEnd);
+
+    const tasks = withLabels(
+      stmts.calendarOpenTasks.all().map((r) => ({ ...serializeTask(r), listTitle: r.list_title }))
+    );
+    const events = [];
+    for (const task of tasks) {
+      const base = {
+        taskId: task.id,
+        title: task.title,
+        listId: task.listId,
+        listTitle: task.listTitle,
+        priority: task.priority,
+        labels: task.labels || [],
+        recurring: task.recurring,
+      };
+      if (task.due && task.due >= startStr && task.due <= endStr) {
+        events.push({ ...base, date: task.due, kind: 'due' });
+      }
+      if (task.deadline && task.deadline >= startStr && task.deadline <= endStr) {
+        events.push({ ...base, date: task.deadline, kind: 'deadline' });
+      }
+      // Ghost projections: walk the recurrence forward from the stored due
+      // date (skipping it) until past the grid. ISO dates compare correctly
+      // as strings; the caps guard against pathological rules.
+      const rule = parseRecurRule(task.recurring);
+      if (rule && task.due) {
+        let cursor = task.due;
+        for (let i = 0; i < 500; i++) {
+          const next = advanceDue(cursor, rule);
+          if (!next || next === cursor) break; // no progress -> stop
+          cursor = next;
+          if (cursor > endStr) break;
+          if (cursor >= startStr) events.push({ ...base, date: cursor, kind: 'ghost' });
+        }
+      }
+    }
+    events.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.taskId - b.taskId));
+    return { year, month, weeks, gridStart: startStr, gridEnd: endStr, events };
   },
 };
 

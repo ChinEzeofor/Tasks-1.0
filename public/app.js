@@ -4,7 +4,7 @@
 
   // ---- state ----
   const state = {
-    view: 'list',         // 'list' | 'dashboard'
+    view: 'list',         // 'list' | 'dashboard' | 'focus' | 'calendar'
     lists: [],
     selectedListId: null,
     tasks: [],            // flat list for the selected list (parents + subtasks)
@@ -12,6 +12,10 @@
     revealed: {},         // taskId -> how many detail fields are revealed (progressive disclosure)
     recurDraft: {},       // taskId -> in-progress custom recurrence draft { freq, interval, weekdays, monthDay }
     showCompleted: true,
+    labels: [],           // all labels [{id,name,color}]
+    calYear: null,        // calendar view: displayed month (1-based month)
+    calMonth: null,
+    calData: null,        // last /api/calendar response for the day panel
   };
 
   // ---- tiny helpers ----
@@ -157,17 +161,29 @@
     await loadTasks();
   }
 
-  // ---- view switching (list <-> dashboard) ----
+  // ---- view switching (list <-> dashboard <-> focus <-> calendar) ----
   function renderView() {
     const dash = state.view === 'dashboard';
+    const focus = state.view === 'focus';
+    const cal = state.view === 'calendar';
     $('#dashboardArea').hidden = !dash;
-    $('#taskArea').hidden = dash;
-    document.querySelector('.add-bar').hidden = dash;
+    $('#focusArea').hidden = !focus;
+    $('#calArea').hidden = !cal;
+    $('#taskArea').hidden = dash || focus || cal;
+    document.querySelector('.add-bar').hidden = dash || focus || cal;
     $('#dashboardBtn').classList.toggle('active', dash);
+    $('#focusBtn').classList.toggle('active', focus);
+    $('#calendarBtn').classList.toggle('active', cal);
     const list = state.lists.find((l) => l.id === state.selectedListId);
-    $('#currentListTitle').textContent = dash ? 'Dashboard' : (list ? list.title : 'Tasks');
+    const titles = { list: list ? list.title : 'Tasks', dashboard: 'Dashboard', focus: 'Focus', calendar: 'Calendar' };
+    $('#currentListTitle').textContent = titles[state.view];
     // renderTasks() re-applies the real visibility when we're back in list view.
-    $('#clearCompletedBtn').style.visibility = dash ? 'hidden' : 'visible';
+    $('#clearCompletedBtn').style.visibility = state.view === 'list' ? 'visible' : 'hidden';
+    // Close the mobile sidebar whenever we leave the list view.
+    if (state.view !== 'list') {
+      $('#sidebar').classList.remove('open');
+      $('#sidebarScrim').classList.remove('show');
+    }
   }
 
   async function showDashboard() {
@@ -257,6 +273,247 @@
     if (node) node.scrollIntoView({ block: 'center' });
   }
 
+  // ---- labels ----
+  async function loadLabels() {
+    try {
+      state.labels = await api('/api/labels');
+    } catch (err) {
+      state.labels = [];
+    }
+  }
+
+  function labelById(id) {
+    return state.labels.find((l) => l.id === id);
+  }
+
+  // ---- focus view ----
+  async function showFocus() {
+    state.view = 'focus';
+    renderView();
+    renderSidebar();
+    try {
+      const tasks = await api('/api/focus');
+      renderFocus(tasks);
+    } catch (err) {
+      toast('Could not load focus tasks: ' + err.message);
+    }
+  }
+
+  function renderFocus(tasks) {
+    const today = todayStr();
+    const overdue = [];
+    const dueToday = [];
+    for (const task of tasks) {
+      const dueHit = task.due && task.due < today;
+      const dlHit = task.deadline && task.deadline < today;
+      if (dueHit || dlHit) overdue.push(task);
+      else dueToday.push(task);
+    }
+    $('#focusSub').textContent = overdue.length
+      ? `${overdue.length} overdue · ${dueToday.length} due today`
+      : (dueToday.length ? `${dueToday.length} due today` : 'Nothing due — you’re all clear');
+
+    const overdueList = $('#focusOverdue');
+    const todayList = $('#focusToday');
+    overdueList.innerHTML = '';
+    todayList.innerHTML = '';
+    $('#focusOverdueGroup').hidden = overdue.length === 0;
+    $('#focusTodayGroup').hidden = dueToday.length === 0;
+    $('#focusEmpty').hidden = tasks.length > 0;
+
+    for (const task of overdue) overdueList.appendChild(renderFocusRow(task, 'overdue'));
+    for (const task of dueToday) todayList.appendChild(renderFocusRow(task, 'today'));
+  }
+
+  function renderFocusRow(task, kind) {
+    const row = el('button', { class: 'focus-row', title: 'Open this task' });
+    const dateHtml = task.due
+      ? ICONS.calendar + '<span>' + formatDue(task.due) + '</span>'
+      : (task.deadline ? ICONS.deadline + '<span>' + formatDue(task.deadline) + '</span>' : '');
+    row.appendChild(el('span', {
+      class: 'due-chip' + (kind === 'overdue' ? ' overdue' : ''),
+      html: dateHtml,
+    }));
+    if (task.priority) {
+      row.appendChild(el('span', { class: 'priority-pill ' + task.priority.toLowerCase() }, task.priority));
+    }
+    row.appendChild(el('span', { class: 'focus-title-text' }, task.title));
+    row.appendChild(el('span', { class: 'upcoming-listname' }, task.listTitle));
+    row.addEventListener('click', () => openTaskFromDashboard(task.listId, task.id));
+    return row;
+  }
+
+  // ---- calendar view (Apple-style month grid) ----
+  const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December'];
+
+  async function showCalendar() {
+    state.view = 'calendar';
+    renderView();
+    renderSidebar();
+    if (state.calYear == null) {
+      const now = new Date();
+      state.calYear = now.getFullYear();
+      state.calMonth = now.getMonth() + 1;
+    }
+    await loadCalendar();
+  }
+
+  async function loadCalendar() {
+    try {
+      const data = await api(`/api/calendar?year=${state.calYear}&month=${state.calMonth}`);
+      state.calData = data;
+      renderCalendar();
+    } catch (err) {
+      toast('Could not load calendar: ' + err.message);
+    }
+  }
+
+  function calGo(delta) {
+    let m = state.calMonth + delta;
+    let y = state.calYear;
+    if (m < 1) { m = 12; y -= 1; }
+    if (m > 12) { m = 1; y += 1; }
+    if (y < 1970 || y > 9999) return;
+    state.calYear = y;
+    state.calMonth = m;
+    loadCalendar();
+  }
+
+  function calGoToday() {
+    const now = new Date();
+    state.calYear = now.getFullYear();
+    state.calMonth = now.getMonth() + 1;
+    loadCalendar();
+  }
+
+  function renderCalendar() {
+    const data = state.calData;
+    if (!data) return;
+    $('#calTitle').textContent = `${MONTH_NAMES[data.month - 1]} ${data.year}`;
+
+    // Weekday header (Sunday-first, matches the server grid)
+    const weekdays = $('#calWeekdays');
+    if (!weekdays.childNodes.length) {
+      for (const name of ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']) {
+        weekdays.appendChild(el('span', { class: 'cal-weekday' }, name));
+      }
+    }
+
+    // Events grouped by ISO date
+    const byDate = new Map();
+    for (const ev of data.events) {
+      if (!byDate.has(ev.date)) byDate.set(ev.date, []);
+      byDate.get(ev.date).push(ev);
+    }
+
+    // Day cells: gridStart .. gridEnd, Sunday-first
+    const grid = $('#calGrid');
+    grid.innerHTML = '';
+    const today = todayStr();
+    const [gy, gm, gd] = data.gridStart.split('-').map(Number);
+    const cursor = new Date(gy, gm - 1, gd);
+    const totalDays = data.weeks * 7;
+    for (let i = 0; i < totalDays; i++) {
+      const y = cursor.getFullYear();
+      const m = cursor.getMonth() + 1;
+      const d = cursor.getDate();
+      const dateStr = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const inMonth = m === data.month && y === data.year;
+
+      const cell = el('div', {
+        class: 'cal-cell' + (inMonth ? '' : ' other-month') + (dateStr === today ? ' today' : ''),
+      });
+      cell.appendChild(el('span', { class: 'cal-daynum' }, String(d)));
+
+      const dayEvents = byDate.get(dateStr) || [];
+      const MAX_BARS = 3;
+      for (const ev of dayEvents.slice(0, MAX_BARS)) {
+        cell.appendChild(renderCalEvent(ev));
+      }
+      if (dayEvents.length > MAX_BARS) {
+        const more = el('button', { class: 'cal-more', type: 'button' }, `+${dayEvents.length - MAX_BARS} more`);
+        more.addEventListener('click', (e) => { e.stopPropagation(); openDayPanel(dateStr); });
+        cell.appendChild(more);
+      }
+      cell.addEventListener('click', () => openDayPanel(dateStr));
+      grid.appendChild(cell);
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    closeDayPanel();
+  }
+
+  function renderCalEvent(ev) {
+    if (ev.kind === 'deadline') {
+      const bar = el('button', {
+        class: 'cal-event deadline', type: 'button',
+        title: `⚑ Deadline: ${ev.title} (${ev.listTitle})`,
+      }, '⚑ ' + ev.title);
+      bar.addEventListener('click', (e) => { e.stopPropagation(); openTaskFromDashboard(ev.listId, ev.taskId); });
+      return bar;
+    }
+    const ghost = ev.kind === 'ghost';
+    const bar = el('button', {
+      class: 'cal-event' + (ghost ? ' ghost' : '') + (ev.priority ? ' p-' + ev.priority.toLowerCase() : ''),
+      type: 'button',
+      title: (ghost ? '↻ Projected occurrence: ' : '') + `${ev.title} (${ev.listTitle})` + (ghost ? ' — read-only' : ''),
+    }, (ghost ? '↻ ' : '') + ev.title);
+    bar.addEventListener('click', (e) => { e.stopPropagation(); openTaskFromDashboard(ev.listId, ev.taskId); });
+    return bar;
+  }
+
+  function openDayPanel(dateStr) {
+    const data = state.calData;
+    if (!data) return;
+    const dayEvents = data.events.filter((ev) => ev.date === dateStr);
+    if (!dayEvents.length) return;
+    const [y, m, d] = dateStr.split('-').map(Number);
+    $('#calDayPanelTitle').textContent =
+      new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+    const list = $('#calDayPanelList');
+    list.innerHTML = '';
+    for (const ev of dayEvents) {
+      const row = el('button', { class: 'cal-panel-row', type: 'button' });
+      if (ev.kind === 'deadline') {
+        row.appendChild(el('span', { class: 'cal-panel-kind' }, '⚑ deadline'));
+      } else if (ev.kind === 'ghost') {
+        row.appendChild(el('span', { class: 'cal-panel-kind ghost' }, '↻ repeats'));
+      } else {
+        row.appendChild(el('span', { class: 'cal-panel-kind' }, 'due'));
+      }
+      row.appendChild(el('span', { class: 'cal-panel-title' }, ev.title));
+      row.appendChild(el('span', { class: 'upcoming-listname' }, ev.listTitle));
+      row.addEventListener('click', () => { closeDayPanel(); openTaskFromDashboard(ev.listId, ev.taskId); });
+      list.appendChild(row);
+    }
+    $('#calDayPanel').hidden = false;
+  }
+
+  function closeDayPanel() {
+    $('#calDayPanel').hidden = true;
+  }
+
+  // ---- ICS subscription ----
+  function setupFeedUrl() {
+    const url = `${location.origin}/calendar.ics`;
+    $('#calFeedUrl').textContent = url;
+    $('#calFeedCopyBtn').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(url);
+        toast('Feed URL copied');
+      } catch (err) {
+        // Fallback for non-secure contexts / older browsers
+        const ta = el('textarea');
+        ta.value = url;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        toast('Feed URL copied');
+      }
+    });
+  }
+
   // ---- sidebar rendering ----
   function renderSidebar() {
     const container = $('#listItems');
@@ -280,6 +537,7 @@
 
       item.append(name, count, actions);
       item.addEventListener('click', () => selectList(list.id));
+      makeDraggable(item, 'list', list.id, null);
       container.appendChild(item);
     }
   }
@@ -381,6 +639,9 @@
 
   function buildMeta(task) {
     const meta = el('div', { class: 'task-meta' });
+    if (task.priority) {
+      meta.appendChild(el('span', { class: 'priority-pill ' + task.priority.toLowerCase(), title: 'Priority ' + task.priority }, task.priority));
+    }
     if (task.due) {
       meta.appendChild(el('span', {
         class: 'due-chip' + (isOverdue(task) ? ' overdue' : ''),
@@ -400,6 +661,12 @@
         title: 'Repeats ' + humanizeRecur(task.recurring),
         html: ICONS.repeat + '<span>' + humanizeRecur(task.recurring) + '</span>',
       }));
+    }
+    for (const label of task.labels || []) {
+      meta.appendChild(el('span', {
+        class: 'label-chip label-' + label.color,
+        title: 'Label: ' + label.name,
+      }, label.name));
     }
     if (task.notes && task.notes.trim()) {
       meta.appendChild(el('span', { class: 'notes-chip', title: 'Has notes', html: ICONS.notes }));
@@ -438,6 +705,7 @@
 
     row.append(checkbox, main, caret);
     row.addEventListener('click', () => toggleExpand(task.id));
+    makeDraggable(row, 'task', task.id, canDropTask);
     wrapper.appendChild(row);
 
     // Subtasks (only one level deep)
@@ -477,12 +745,127 @@
 
     row.append(checkbox, main);
     row.addEventListener('click', () => toggleExpand(task.id));
+    makeDraggable(row, 'task', task.id, canDropTask);
     wrapper.appendChild(row);
 
     if (state.expandedTaskId === task.id) {
       wrapper.appendChild(renderDetail(task, true));
     }
     return wrapper;
+  }
+
+  // ---- drag-to-reorder ----
+  // HTML5 drag-and-drop: sidebar lists reorder via /api/tasklists/reorder;
+  // tasks reorder via /api/tasks/reorder, which assigns flat positions — so
+  // subtasks always ride along directly after their parent in the ids array.
+  const drag = { kind: null, id: null };
+
+  function taskById(id) {
+    return state.tasks.find((t) => t.id === id);
+  }
+
+  function canDropTask(fromId, toId) {
+    const a = taskById(fromId);
+    const b = taskById(toId);
+    if (!a || !b) return false;
+    // Top-level tasks may only be rearranged within their status section;
+    // subtasks only within their own parent.
+    if (a.parentId == null && b.parentId == null) return a.status === b.status;
+    return a.parentId != null && a.parentId === b.parentId;
+  }
+
+  function makeDraggable(node, kind, id, canDrop) {
+    node.draggable = true;
+    node.addEventListener('dragstart', (e) => {
+      drag.kind = kind;
+      drag.id = id;
+      node.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      try { e.dataTransfer.setData('text/plain', String(id)); } catch (_) { /* older browsers */ }
+    });
+    node.addEventListener('dragend', () => {
+      drag.kind = null;
+      drag.id = null;
+      clearDragMarks();
+    });
+    node.addEventListener('dragover', (e) => {
+      if (!drag.kind || drag.kind !== kind || drag.id === id) return;
+      if (canDrop && !canDrop(drag.id, id)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      const rect = node.getBoundingClientRect();
+      const before = e.clientY < rect.top + rect.height / 2;
+      node.classList.toggle('drop-before', before);
+      node.classList.toggle('drop-after', !before);
+    });
+    node.addEventListener('dragleave', () => node.classList.remove('drop-before', 'drop-after'));
+    node.addEventListener('drop', (e) => {
+      if (!drag.kind || drag.kind !== kind || drag.id === id) return;
+      if (canDrop && !canDrop(drag.id, id)) return;
+      e.preventDefault();
+      const rect = node.getBoundingClientRect();
+      const before = e.clientY < rect.top + rect.height / 2;
+      const fromId = drag.id;
+      const toId = id;
+      drag.kind = null;
+      clearDragMarks();
+      if (kind === 'task') reorderTaskDrop(fromId, toId, before);
+      else reorderListDrop(fromId, toId, before);
+    });
+  }
+
+  function clearDragMarks() {
+    for (const node of document.querySelectorAll('.dragging, .drop-before, .drop-after')) {
+      node.classList.remove('dragging', 'drop-before', 'drop-after');
+    }
+  }
+
+  // Move value `from` next to value `to` inside an array of ids.
+  function moveValue(arr, from, to, before) {
+    const fromIdx = arr.indexOf(from);
+    if (fromIdx === -1) return;
+    const [item] = arr.splice(fromIdx, 1);
+    const toIdx = arr.indexOf(to);
+    if (toIdx === -1) return;
+    arr.splice(before ? toIdx : toIdx + 1, 0, item);
+  }
+
+  async function reorderTaskDrop(fromId, toId, before) {
+    const from = taskById(fromId);
+    if (!from) return;
+    const byPosition = (a, b) => a.position - b.position || a.id - b.id;
+    const childIds = (id) => childrenOf(id).map((c) => c.id);
+    let flat;
+    if (from.parentId == null) {
+      const order = state.tasks
+        .filter((t) => t.parentId == null && t.status === from.status)
+        .sort(byPosition)
+        .map((t) => t.id);
+      moveValue(order, fromId, toId, before);
+      flat = order.flatMap((id) => [id, ...childIds(id)]);
+    } else {
+      const kids = childIds(from.parentId);
+      moveValue(kids, fromId, toId, before);
+      const tops = state.tasks.filter((t) => t.parentId == null).sort(byPosition).map((t) => t.id);
+      flat = tops.flatMap((id) => [id, ...(id === from.parentId ? kids : childIds(id))]);
+    }
+    try {
+      await api('/api/tasks/reorder', { method: 'POST', body: { ids: flat } });
+      await loadTasks();
+    } catch (err) {
+      toast('Reorder failed: ' + err.message);
+    }
+  }
+
+  async function reorderListDrop(fromId, toId, before) {
+    const ids = state.lists.map((l) => l.id);
+    moveValue(ids, fromId, toId, before);
+    try {
+      await api('/api/tasklists/reorder', { method: 'POST', body: { ids } });
+      await loadLists();
+    } catch (err) {
+      toast('Reorder failed: ' + err.message);
+    }
   }
 
   // ---- detail editor (progressive disclosure) ----
@@ -613,6 +996,69 @@
     return panel;
   }
 
+  // ---- priority + labels (detail editor) ----
+  async function setPriority(task, value) {
+    if (task.priority === value) return;
+    try {
+      const updated = await api(`/api/tasks/${task.id}`, { method: 'PATCH', body: { priority: value } });
+      Object.assign(task, updated);
+      flashSaved(task.id);
+      renderTasks();
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  async function toggleLabel(task, label) {
+    const ids = (task.labels || []).map((l) => l.id);
+    const next = ids.includes(label.id) ? ids.filter((i) => i !== label.id) : [...ids, label.id];
+    try {
+      const updated = await api(`/api/tasks/${task.id}`, { method: 'PATCH', body: { labelIds: next } });
+      Object.assign(task, updated);
+      flashSaved(task.id);
+      renderTasks();
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  function renderPriorityLabels(task) {
+    const wrap = el('div', { class: 'detail-priority-labels' });
+
+    // Priority pills P1–P3; clicking the active one clears it
+    const prioRow = el('div', { class: 'priority-row' });
+    prioRow.appendChild(el('span', { class: 'prio-text' }, 'Priority'));
+    for (const p of ['P1', 'P2', 'P3']) {
+      const pill = el('button', {
+        class: 'priority-pill selectable ' + p.toLowerCase() + (task.priority === p ? ' on' : ''),
+        type: 'button',
+        title: task.priority === p ? 'Clear priority' : 'Set ' + p,
+      }, p);
+      pill.addEventListener('click', () => setPriority(task, task.priority === p ? null : p));
+      prioRow.appendChild(pill);
+    }
+    wrap.appendChild(prioRow);
+
+    // Label chips (toggle membership)
+    if (state.labels.length) {
+      const labelRow = el('div', { class: 'label-row' });
+      labelRow.appendChild(el('span', { class: 'prio-text' }, 'Labels'));
+      const current = new Set((task.labels || []).map((l) => l.id));
+      for (const label of state.labels) {
+        const on = current.has(label.id);
+        const chip = el('button', {
+          class: 'label-chip label-' + label.color + (on ? ' on' : ''),
+          type: 'button',
+          title: on ? 'Remove label' : 'Add label',
+        }, label.name);
+        chip.addEventListener('click', () => toggleLabel(task, label));
+        labelRow.appendChild(chip);
+      }
+      wrap.appendChild(labelRow);
+    }
+    return wrap;
+  }
+
   function renderDetail(task, isSubtask = false) {
     const detail = el('div', { class: 'task-detail' });
     const fields = DETAIL_FIELDS.filter((f) => f !== 'recurring' || !isSubtask);
@@ -666,11 +1112,23 @@
       detail.appendChild(renderDetailField(task, fields[i]));
     }
 
+    // Priority + labels (always visible, compact)
+    detail.appendChild(renderPriorityLabels(task));
+
     // Actions
     const actions = el('div', { class: 'detail-actions' });
     const delBtn = el('button', { class: 'delete-task-btn', html: ICONS.trash + ' Delete task' });
     delBtn.addEventListener('click', () => deleteTask(task));
     actions.appendChild(delBtn);
+    if (!isSubtask) {
+      const icsLink = el('a', {
+        class: 'ics-export-btn',
+        href: `/api/tasks/${task.id}.ics`,
+        download: `task-${task.id}.ics`,
+        title: 'Download this task as an .ics file',
+      }, 'Export .ics');
+      actions.appendChild(icsLink);
+    }
     const saved = el('span', { class: 'saved-hint' }, 'Saved');
     actions.appendChild(saved);
     detail.appendChild(actions);
@@ -789,7 +1247,13 @@
     });
     $('#newListBtn').addEventListener('click', createList);
     $('#dashboardBtn').addEventListener('click', showDashboard);
+    $('#focusBtn').addEventListener('click', showFocus);
+    $('#calendarBtn').addEventListener('click', showCalendar);
     $('#clearCompletedBtn').addEventListener('click', clearCompleted);
+    $('#calPrevBtn').addEventListener('click', () => calGo(-1));
+    $('#calNextBtn').addEventListener('click', () => calGo(1));
+    $('#calTodayBtn').addEventListener('click', calGoToday);
+    $('#calDayPanelClose').addEventListener('click', closeDayPanel);
     $('#themeToggleBtn').addEventListener('click', () => {
       applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
     });
@@ -832,8 +1296,10 @@
   // ---- boot ----
   async function init() {
     bindEvents();
+    setupFeedUrl();
     try {
       await loadLists();
+      await loadLabels();
       await loadTasks();
       renderView();
     } catch (err) {

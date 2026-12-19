@@ -65,6 +65,22 @@ node test-security.js  # input-validation / security regression suite
 - Dashboard — in-progress / overdue / due-today / completed stat cards, a
   "completed — last 7 days" bar chart, and an upcoming-tasks list;
   clicking an upcoming row jumps to that task in its list
+- Focus mode — a "what needs me now" view: open tasks that are overdue or
+  due today (deadline included), grouped Overdue / Today and sorted by due
+  date then priority; rows open the task editor directly
+- Calendar — an Apple-Calendar-style month view: all-day event bars, today
+  highlighted with a circle, `+n more` overflow with a day panel. Shows
+  stored task due dates (solid bars), deadline markers (⚑), and ghost
+  bars projecting future occurrences of recurring tasks (computed
+  server-side, read-only — clicking one opens the parent task). Month
+  navigation with prev / next / Today
+- Drag-to-reorder — tasks (top-level within a status section, subtasks
+  within their parent) and sidebar lists, with visual drop indicators
+- Labels UI — colored chips on tasks, toggleable from the detail editor;
+  priority (P1/P2/P3) settable as a one-click pill row
+- iCal / ICS — subscribe to a live calendar feed of all dated open tasks
+  (`/calendar.ics`), and export any single task as an `.ics` file from its
+  detail editor. See "Calendar subscription" below
 - Subtasks — one level deep, added from the expanded task's detail view
 - "Clear completed" per list
 - Persistence across restarts (real SQLite file)
@@ -91,13 +107,24 @@ All endpoints under `/api/`, JSON in/out. Errors are
 | DELETE | `/tasks/:id` | delete task (+ subtasks) |
 | POST | `/tasks/reorder` | reorder `{ ids: [...] }` |
 | GET | `/stats` | dashboard stats — open/completed counts, last-7-days completion series, upcoming tasks |
+| GET | `/focus` | focus-mode tasks — open tasks overdue or due today (incl. deadline), sorted by due then priority |
+| GET | `/calendar?year=&month=` | month grid — per-day events: stored due dates, deadline markers, and projected ghost occurrences of recurring tasks |
 | GET | `/labels` | all labels `{ id, name, color }` |
 | POST | `/labels` | create label `{ name, color? }` — idempotent on name (case-insensitive) |
 | DELETE | `/labels/:id` | delete label and its task links |
 
+Non-`/api/` endpoints:
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/calendar.ics` | subscribable ICS feed of all dated open tasks (`text/calendar`, inline) |
+| GET | `/api/tasks/:id.ics` | single-task ICS export (`text/calendar`, attachment; 404 if missing) |
+
 Task shape: `{ id, title, notes, description, due, deadline, recurring,
 status: "needsAction" | "completed", completedAt, parentId, position,
-listId, priority, labelIds, anchorDue, createdAt, updatedAt }`.
+listId, priority, labelIds, labels, anchorDue, createdAt, updatedAt }`.
+`labels` is a read-only `[{ id, name, color }]` array attached to every
+task response.
 `due` and `deadline` are `YYYY-MM-DD` or null. `priority` is null or
 `P1 | P2 | P3`. `labelIds` is an array of existing label ids.
 `recurring` is null or a
@@ -112,15 +139,48 @@ rule of the form `FREQ[:INTERVAL][@SPEC]`:
 
 Plain legacy rules (`daily`, `weekly`, `monthly`, `yearly`) keep working.
 
+## Calendar subscription (iCal / ICS)
+
+`GET /calendar.ics` serves an RFC 5545 feed of every open task that has a
+due date, anchor date, or deadline — all-day `VEVENT`s with stable UIDs
+(`task-<id>@gtclone`), `PRIORITY` mapped from P1/P2/P3, labels as
+`CATEGORIES`, and `RRULE` mapped 1:1 from the recurrence grammar (no
+`COUNT`/`UNTIL` — recurring tasks repeat forever). The calendar view shows
+the same feed URL under the month grid, with a copy button.
+
+Subscribing:
+
+- **Apple Calendar (macOS):** File → New Calendar Subscription → paste the
+  URL. Auto-refresh is configurable.
+- **Apple Calendar (iOS/iPadOS):** Settings → Calendar → Accounts → Add
+  Subscribed Calendar → paste the URL.
+- **Google Calendar:** Other calendars → Add by URL → paste the URL. Note
+  Google refreshes subscribed calendars roughly once a day, and the URL
+  must be publicly reachable (a `localhost` URL only works on the machine
+  running the server — expose it via a tunnel or reverse proxy for real
+  use).
+- **Outlook:** not supported — Outlook does not accept ICS subscriptions
+  (import only).
+
+The feed is read-only and unauthenticated: anyone who can reach the server
+can see every dated open task. Don't expose it beyond machines you trust.
+
+Each task also exports individually — the detail editor has an
+"Export .ics" button, and `GET /api/tasks/:id.ics` returns the same event
+as a downloadable `task-<id>.ics`. Feed and export always agree on UIDs,
+so re-importing replaces rather than duplicates.
+
 ## Project layout
 
 ```
 google-tasks-clone/
 ├── server.js         Express app + API routes
 ├── db.js             SQLite layer (schema, TaskDb, recurrence engine)
+├── ics.js            RFC 5545 builders (VEVENTs, RRULE mapping)
 ├── seed.js           example data
 ├── test-recur.js     recurrence parser unit tests (npm test)
 ├── test-api-recur.js recurrence API tests (npm run test:api)
-├── public/           frontend (index.html, styles.css, app.js)
+├── test-security.js  input-validation / security regression suite
+├── public/           frontend (index.html, styles.css, app.js, fonts/)
 └── data/             tasks.db lives here (gitignored)
 ```

@@ -20,6 +20,14 @@
         <svg viewBox="0 0 24 24" class="icon"><path d="M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z"/></svg>
         <span>Dashboard</span>
       </button>
+      <button class="nav-item" id="focusBtn" title="Show focus mode">
+        <svg viewBox="0 0 24 24" class="icon"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 18a8 8 0 1 1 8-8 8 8 0 0 1-8 8zm3-8a3 3 0 1 1-3-3 3 3 0 0 1 3 3z"/></svg>
+        <span>Focus</span>
+      </button>
+      <button class="nav-item" id="calendarBtn" title="Show calendar">
+        <svg viewBox="0 0 24 24" class="icon"><path d="M19 4h-1V2h-2v2H8V2H6v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 16H5V10h14zM5 8V6h14v2z"/></svg>
+        <span>Calendar</span>
+      </button>
       <div class="sidebar-header">Task lists</div>
       <nav class="list-items" id="listItems"><!-- rendered by app.js --></nav>
       <button class="new-list-btn" id="newListBtn" title="Create a new list">
@@ -55,6 +63,62 @@
         <div class="dash-panel">
           <h2 class="dash-panel-title">Upcoming</h2>
           <div class="upcoming-list" id="upcomingList"><!-- rendered by app.js --></div>
+        </div>
+      </section>
+
+      <!-- Focus view: overdue + today, minimal chrome -->
+      <section class="focus-view" id="focusArea" hidden>
+        <div class="focus-head">
+          <h2 class="focus-title">Focus</h2>
+          <p class="focus-sub" id="focusSub"></p>
+        </div>
+        <div class="focus-group" id="focusOverdueGroup" hidden>
+          <h3 class="focus-group-title overdue">Overdue</h3>
+          <div class="focus-list" id="focusOverdue"></div>
+        </div>
+        <div class="focus-group" id="focusTodayGroup" hidden>
+          <h3 class="focus-group-title">Today</h3>
+          <div class="focus-list" id="focusToday"></div>
+        </div>
+        <div class="focus-empty" id="focusEmpty" hidden>
+          <p class="empty-title">Nothing due — you're all clear</p>
+        </div>
+      </section>
+
+      <!-- Calendar view: Apple-style month grid -->
+      <section class="cal-view" id="calArea" hidden>
+        <div class="cal-head">
+          <div class="cal-nav">
+            <button class="icon-btn" id="calPrevBtn" title="Previous month" aria-label="Previous month">
+              <svg viewBox="0 0 24 24" class="icon"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
+            </button>
+            <button class="icon-btn" id="calNextBtn" title="Next month" aria-label="Next month">
+              <svg viewBox="0 0 24 24" class="icon"><path d="M8.59 16.59L10 18l6-6-6-6-1.41 1.41L13.17 12z"/></svg>
+            </button>
+            <button class="text-btn" id="calTodayBtn">Today</button>
+          </div>
+          <h2 class="cal-title" id="calTitle"></h2>
+          <div class="cal-legend">
+            <span class="legend-item"><span class="legend-bar solid"></span>due</span>
+            <span class="legend-item"><span class="legend-bar ghost"></span>recurring</span>
+            <span class="legend-item">⚑ deadline</span>
+          </div>
+        </div>
+        <div class="cal-weekdays" id="calWeekdays"></div>
+        <div class="cal-grid" id="calGrid"><!-- rendered by app.js --></div>
+        <div class="cal-day-panel" id="calDayPanel" hidden>
+          <div class="cal-day-panel-head">
+            <h3 class="cal-day-panel-title" id="calDayPanelTitle"></h3>
+            <button class="icon-btn" id="calDayPanelClose" title="Close" aria-label="Close day panel">
+              <svg viewBox="0 0 24 24" class="icon"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+            </button>
+          </div>
+          <div class="cal-day-panel-list" id="calDayPanelList"></div>
+        </div>
+        <div class="cal-subscribe">
+          <span class="cal-subscribe-label">Subscribe with a calendar app:</span>
+          <code class="cal-feed-url" id="calFeedUrl"></code>
+          <button class="text-btn" id="calFeedCopyBtn" title="Copy feed URL">Copy</button>
         </div>
       </section>
 

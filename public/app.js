@@ -191,6 +191,7 @@
 
   // ---- view switching (list <-> dashboard <-> focus <-> calendar) ----
   function renderView() {
+    stopDashGreeting(); // cancel in-flight quote typing when views switch
     const dash = state.view === 'dashboard';
     const focus = state.view === 'focus';
     const cal = state.view === 'calendar';
@@ -229,7 +230,66 @@
     }
   }
 
+  // ---- dashboard greeting + rotating quote ----
+  // Time-of-day greeting plus a quote that rotates on each dashboard visit
+  // and types itself out. renderView() clears the typing interval whenever
+  // we leave the dashboard, so nothing keeps running in the background.
+  // Reduced motion gets the full quote instantly.
+  const DASH_QUOTES = [
+    { text: 'The way to get started is to quit talking and begin doing.', by: 'Walt Disney' },
+    { text: 'It always seems impossible until it’s done.', by: 'Nelson Mandela' },
+    { text: 'Well begun is half done.', by: 'Greek proverb' },
+    { text: 'You don’t have to see the whole staircase, just take the first step.', by: 'Marian Wright Edelman, recalling MLK' },
+    { text: 'Action is the foundational key to all success.', by: 'Pablo Picasso' },
+    { text: 'Focus on being productive instead of busy.', by: 'Tim Ferriss' },
+  ];
+  let dashQuoteIdx = 0;
+  let dashTypeTimer = null;
+
+  function greetingForHour(hour) {
+    if (hour < 5) return 'Still up';
+    if (hour < 12) return 'Good morning';
+    if (hour < 17) return 'Good afternoon';
+    if (hour < 21) return 'Good evening';
+    return 'Good night';
+  }
+
+  function stopDashGreeting() {
+    if (dashTypeTimer) {
+      clearInterval(dashTypeTimer);
+      dashTypeTimer = null;
+    }
+  }
+
+  function startDashGreeting() {
+    stopDashGreeting();
+    const greetEl = $('#dashGreeting');
+    const quoteEl = $('#dashQuote');
+    if (!greetEl || !quoteEl) return;
+    greetEl.textContent = greetingForHour(new Date().getHours());
+    const quote = DASH_QUOTES[dashQuoteIdx % DASH_QUOTES.length];
+    dashQuoteIdx = (dashQuoteIdx + 1) % DASH_QUOTES.length;
+    const full = `“${quote.text}” — ${quote.by}`;
+    if (reducedMotion.matches) {
+      quoteEl.classList.remove('typing');
+      quoteEl.textContent = full;
+      return;
+    }
+    quoteEl.textContent = '';
+    quoteEl.classList.add('typing');
+    let i = 0;
+    dashTypeTimer = setInterval(() => {
+      i += 1;
+      quoteEl.textContent = full.slice(0, i);
+      if (i >= full.length) {
+        stopDashGreeting();
+        quoteEl.classList.remove('typing');
+      }
+    }, 26);
+  }
+
   async function renderDashboard() {
+    startDashGreeting();
     const stats = await api('/api/stats');
     renderStatCards(stats);
     renderWeekChart(stats.completed.last7);

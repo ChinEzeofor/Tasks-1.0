@@ -739,6 +739,25 @@ html[data-theme="dark"] #clearCompletedBtn:hover {
 .stat-card.danger .stat-value { color: var(--red); }
 .stat-card.done .stat-value { color: var(--accent-text); }
 
+/* Greeting + rotating quote at the top of the dashboard (app.js types the
+   quote out; the caret only shows while .typing is set). */
+.dash-greet { padding: 2px 2px 0; }
+.dash-greet-title { margin: 0 0 4px; font-size: 20px; font-weight: 500; letter-spacing: -0.01em; color: var(--text); }
+.dash-quote {
+  margin: 0;
+  min-height: 20px; /* reserve one line so typing doesn't shift the layout */
+  font-size: 13px;
+  font-style: italic;
+  color: var(--text-secondary);
+}
+.dash-quote.typing::after {
+  content: '▍';
+  margin-left: 1px;
+  color: var(--accent-text);
+  animation: dashCaret 0.9s steps(1) infinite;
+}
+@keyframes dashCaret { 50% { opacity: 0; } }
+
 .dash-panel {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1372,4 +1391,7 @@ html[data-theme="dark"] .cal-event.p-p3 { border-left-color: oklch(0.72 0.14 255
   .sidebar.open { transform: translateX(0); box-shadow: 0 0 24px rgba(0, 0, 0, 0.4); }
   .sidebar-scrim.show { display: block; }
   .list-title { font-size: 17px; }
+  /* Reserve the worst-case 3-line wrap of the longest dashboard quote so the
+     typewriter never shifts the stat cards down on narrow screens. */
+  .dash-quote { min-height: 51px; }
 }

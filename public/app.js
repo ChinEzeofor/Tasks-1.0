@@ -18,6 +18,7 @@
     calYear: null,        // calendar view: displayed month (1-based month)
     calMonth: null,
     calData: null,        // last /api/calendar response for the day panel
+    rail: false,          // desktop sidebar collapsed to an icon rail
   };
 
   // ---- tiny helpers ----
@@ -51,6 +52,24 @@
   // Client-side copy of the server palette (db.js LABEL_COLORS) for the
   // color-dot pickers in the manage modal.
   const LABEL_COLORS = ['red', 'orange', 'amber', 'green', 'teal', 'blue', 'purple', 'pink'];
+
+  // OS-level motion preference; every scripted animation checks this.
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  // Counts a value from -> to over ~600ms (easeOutCubic), calling apply()
+  // each frame. With reduced motion (or nothing to move) it applies the
+  // final value immediately.
+  function animateValue(apply, from, to, duration = 600) {
+    if (reducedMotion.matches || from === to) { apply(to); return; }
+    const start = performance.now();
+    const ease = (t) => 1 - Math.pow(1 - t, 3);
+    const frame = (now) => {
+      const t = Math.min(1, (now - start) / duration);
+      apply(from + (to - from) * ease(t));
+      if (t < 1) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  }
 
   async function api(path, options = {}) {
     const res = await fetch(path, {
@@ -226,9 +245,11 @@
     ];
     for (const card of cards) {
       const node = el('div', { class: 'stat-card' + (card.cls ? ' ' + card.cls : '') });
-      node.appendChild(el('div', { class: 'stat-value' }, String(card.value)));
+      const value = el('div', { class: 'stat-value' }, '0');
+      node.appendChild(value);
       node.appendChild(el('div', { class: 'stat-label' }, card.label));
       container.appendChild(node);
+      animateValue((v) => { value.textContent = String(Math.round(v)); }, 0, card.value);
     }
   }
 
@@ -242,7 +263,9 @@
         class: 'week-bar' + (day.count ? '' : ' zero'),
         title: `${day.count} completed on ${day.date}`,
       });
-      bar.style.height = day.count ? `${Math.round((day.count / max) * 100)}%` : '';
+      const target = day.count ? Math.round((day.count / max) * 100) : 0;
+      if (target) animateValue((v) => { bar.style.height = `${v}%`; }, 0, target);
+      else bar.style.height = '';
       col.appendChild(bar);
       const [y, m, dd] = day.date.split('-').map(Number);
       col.appendChild(el('div', { class: 'week-label' },
@@ -430,6 +453,7 @@
 
       const cell = el('div', {
         class: 'cal-cell' + (inMonth ? '' : ' other-month') + (dateStr === today ? ' today' : ''),
+        'data-date': dateStr,
       });
       cell.appendChild(el('span', { class: 'cal-daynum' }, String(d)));
 
@@ -459,7 +483,7 @@
         class: 'cal-event deadline', type: 'button',
         title: `⚑ Deadline: ${ev.title} (${ev.listTitle})`,
       }, [dot, '⚑ ' + ev.title]);
-      bar.addEventListener('click', (e) => { e.stopPropagation(); openTaskFromDashboard(ev.listId, ev.taskId); });
+      bar.addEventListener('click', (e) => { e.stopPropagation(); openQuickView(ev); });
       return bar;
     }
     const ghost = ev.kind === 'ghost';
@@ -468,7 +492,7 @@
       type: 'button',
       title: (ghost ? '↻ Projected occurrence: ' : '') + `${ev.title} (${ev.listTitle})` + (ghost ? ' — read-only' : ''),
     }, [dot, (ghost ? '↻ ' : '') + ev.title]);
-    bar.addEventListener('click', (e) => { e.stopPropagation(); openTaskFromDashboard(ev.listId, ev.taskId); });
+    bar.addEventListener('click', (e) => { e.stopPropagation(); openQuickView(ev); });
     return bar;
   }
 
@@ -493,7 +517,15 @@
       }
       row.appendChild(el('span', { class: 'cal-panel-title' }, ev.title));
       row.appendChild(el('span', { class: 'upcoming-listname' }, ev.listTitle));
-      row.addEventListener('click', () => { closeDayPanel(); openTaskFromDashboard(ev.listId, ev.taskId); });
+      row.addEventListener('click', () => {
+        // The panel hides when closed, blurring the row — hand openQuickView
+        // the day cell as the focus target instead. tabindex="-1" makes the
+        // div programmatically focusable without joining the tab order.
+        const cell = $('#calGrid').querySelector('.cal-cell[data-date="' + dateStr + '"]');
+        if (cell) cell.setAttribute('tabindex', '-1');
+        closeDayPanel();
+        openQuickView(ev, cell);
+      });
       list.appendChild(row);
     }
     $('#calDayPanel').hidden = false;
@@ -501,6 +533,111 @@
 
   function closeDayPanel() {
     $('#calDayPanel').hidden = true;
+  }
+
+  // ---- calendar quick view ----
+  let quickViewReturnFocus = null;  // element to refocus when the modal closes
+  let quickViewReqId = 0;           // guards against a stale detail fetch
+  let quickViewEv = null;           // calendar event currently shown
+  let quickViewTask = null;         // augmented task from GET /api/tasks/:id
+
+  function openQuickView(ev, returnTo) {
+    // returnTo overrides activeElement: callers whose trigger disappears
+    // (day-panel rows) pass an explicit element to refocus on close.
+    quickViewReturnFocus = returnTo || document.activeElement;
+    quickViewEv = ev;
+    quickViewTask = null;
+    renderQuickView(ev, null);
+    $('#quickViewScrim').hidden = false;
+    $('#quickViewCloseBtn').focus();
+    // The event object already carries title/list/priority/labels; fetch the
+    // full task to augment with notes, status and due/deadline details.
+    const reqId = ++quickViewReqId;
+    api(`/api/tasks/${ev.taskId}`).then((task) => {
+      if (reqId !== quickViewReqId || $('#quickViewScrim').hidden) return; // stale or closed
+      quickViewTask = task;
+      renderQuickView(ev, task);
+    }).catch(() => {
+      if (reqId !== quickViewReqId || $('#quickViewScrim').hidden) return; // stale or closed
+      // The task may be gone (e.g. deleted in another tab): swap the
+      // placeholder for an explanation instead of spinning forever.
+      const note = $('#quickViewBody .qv-loading');
+      if (note) {
+        note.classList.add('qv-error');
+        note.textContent = 'Could not load details — the task may have been deleted.';
+      }
+    });
+  }
+
+  function closeQuickView() {
+    $('#quickViewScrim').hidden = true;
+    quickViewReqId++; // invalidate any in-flight detail fetch
+    quickViewEv = null;
+    quickViewTask = null;
+    // Return focus to whatever opened the modal, if it is still on the page.
+    const back = quickViewReturnFocus;
+    quickViewReturnFocus = null;
+    if (back && typeof back.focus === 'function' && document.contains(back)) back.focus();
+  }
+
+  function renderQuickView(ev, task) {
+    const ghost = ev.kind === 'ghost';
+    $('#quickViewTitle').textContent = ev.title;
+    const body = $('#quickViewBody');
+    body.innerHTML = '';
+
+    // Meta row: list dot + name, priority pill, label chips.
+    const meta = el('div', { class: 'qv-meta' });
+    if (ev.listColor) meta.appendChild(el('span', { class: 'cal-event-dot label-' + ev.listColor }));
+    meta.appendChild(el('span', { class: 'qv-list-name' }, ev.listTitle));
+    const priority = (task && task.priority) || ev.priority;
+    if (priority) {
+      meta.appendChild(el('span', { class: 'priority-pill ' + priority.toLowerCase(), title: 'Priority ' + priority }, priority));
+    }
+    for (const label of ev.labels || []) {
+      meta.appendChild(el('span', { class: 'label-chip label-' + label.color }, label.name));
+    }
+    body.appendChild(meta);
+
+    // Date line: what the user clicked on the grid (due / deadline / projection).
+    const kindWord = ev.kind === 'deadline' ? 'Deadline' : ghost ? 'Projected' : 'Due';
+    body.appendChild(el('div', { class: 'qv-notes' }, `${kindWord} ${formatDue(ev.date)}`));
+
+    if (!task) {
+      body.appendChild(el('div', { class: 'qv-loading' }, 'Loading details…'));
+    } else {
+      if (task.notes) body.appendChild(el('div', { class: 'qv-notes' }, task.notes));
+      if (ghost) {
+        body.appendChild(el('div', { class: 'qv-ghost-note' },
+          'This occurrence is projected from a recurring task — open it in the list to manage the series.'));
+      }
+    }
+
+    // Footer actions: ghosts are read-only (no Complete), everything else gets it.
+    const foot = $('#quickViewFoot');
+    foot.innerHTML = '';
+    if (!ghost) {
+      const completeBtn = el('button', { class: 'manage-submit', type: 'button' }, 'Complete');
+      completeBtn.addEventListener('click', async () => {
+        // Calendar events only ever cover open tasks and carry everything
+        // toggleComplete needs, so Complete works even while the detail fetch
+        // is in flight — or after it failed.
+        const target = quickViewTask || { id: ev.taskId, status: 'needsAction', recurring: ev.recurring };
+        try {
+          await toggleComplete(target);
+        } catch (err) { toast(err.message); return; }
+        closeQuickView();
+        await loadCalendar(); // the completed task leaves the grid
+      });
+      foot.appendChild(completeBtn);
+    }
+    const openBtn = el('button', { class: 'text-btn', type: 'button' }, 'Open in list');
+    openBtn.addEventListener('click', () => {
+      const target = quickViewEv;
+      closeQuickView();
+      if (target) openTaskFromDashboard(target.listId, target.taskId);
+    });
+    foot.appendChild(openBtn);
   }
 
   // ---- ICS subscription ----
@@ -531,11 +668,14 @@
     for (const list of state.lists) {
       const item = el('div', { class: 'list-item' + (list.id === state.selectedListId && state.view === 'list' ? ' active' : '') });
       item.dataset.id = list.id;
+      if (state.rail) item.title = list.title; // the rail hides the name; keep it reachable as a tooltip
 
       // Accent dot before the name, only when the list has a color. It is
       // absolutely positioned inside the row's left padding, so colored and
-      // uncolored rows keep their text alignment.
+      // uncolored rows keep their text alignment. In the rail the dot is the
+      // row's only mark, so uncolored lists get a hollow fallback instead.
       if (list.color) item.appendChild(el('span', { class: 'list-dot label-' + list.color }));
+      else if (state.rail) item.appendChild(el('span', { class: 'list-dot rail-fallback' }));
       const name = el('span', { class: 'list-name' }, list.title);
       const count = el('span', { class: 'list-count' }, String(list.taskCount ?? ''));
 
@@ -688,12 +828,17 @@
     if (back && typeof back.focus === 'function' && document.contains(back)) back.focus();
   }
 
-  // Focus trap: while the manage modal is open, Tab / Shift+Tab cycle through
+  // Focus trap: while a modal scrim is open, Tab / Shift+Tab cycle through
   // its visible focusable elements instead of escaping to the page behind.
+  // The manage and quick-view scrims are mutually exclusive (each blocks
+  // background clicks), so checking manage first is enough.
   document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Tab' || $('#manageScrim').hidden) return;
+    if (e.key !== 'Tab') return;
+    const scrim = !$('#manageScrim').hidden ? $('#manageScrim')
+      : !$('#quickViewScrim').hidden ? $('#quickViewScrim') : null;
+    if (!scrim) return;
     const focusables = Array.prototype.filter.call(
-      $('#manageScrim').querySelectorAll('button, input, textarea, select, [tabindex]:not([tabindex="-1"])'),
+      scrim.querySelectorAll('button, input, textarea, select, [tabindex]:not([tabindex="-1"])'),
       (n) => !n.disabled && n.offsetParent !== null
     );
     if (!focusables.length) return;
@@ -1575,6 +1720,10 @@
     $('#manageScrim').addEventListener('click', (e) => {
       if (e.target === e.currentTarget) closeManageModal();
     });
+    $('#quickViewCloseBtn').addEventListener('click', closeQuickView);
+    $('#quickViewScrim').addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeQuickView();
+    });
     $('#createListForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const title = $('#newListTitle').value.trim();
@@ -1604,6 +1753,9 @@
       if (manageRenameActive) return; // an inline rename handles its own Escape
       closeManageModal();
     });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !$('#quickViewScrim').hidden) closeQuickView();
+    });
     $('#dashboardBtn').addEventListener('click', showDashboard);
     $('#focusBtn').addEventListener('click', showFocus);
     $('#calendarBtn').addEventListener('click', showCalendar);
@@ -1621,12 +1773,28 @@
       renderTasks();
     });
 
-    // Mobile sidebar toggle
+    // Sidebar toggle: on desktop it collapses to an icon rail, on mobile the
+    // sidebar slides in over a scrim.
     const sidebar = $('#sidebar');
     const scrim = $('#sidebarScrim');
     $('#menuBtn').addEventListener('click', () => {
+      if (window.innerWidth > 768) {
+        state.rail = !state.rail;
+        sidebar.classList.toggle('rail', state.rail);
+        $('#menuBtn').title = state.rail ? 'Expand task lists' : 'Show task lists';
+        renderSidebar(); // redraw rows so uncolored lists get their rail fallback mark
+        return;
+      }
       const open = sidebar.classList.toggle('open');
       scrim.classList.toggle('show', open);
+    });
+    // Crossing back to mobile width must not leave a stranded rail state.
+    window.addEventListener('resize', () => {
+      if (window.innerWidth <= 768 && state.rail) {
+        state.rail = false;
+        sidebar.classList.remove('rail');
+        renderSidebar();
+      }
     });
     scrim.addEventListener('click', () => {
       sidebar.classList.remove('open');

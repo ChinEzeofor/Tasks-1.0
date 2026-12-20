@@ -352,6 +352,14 @@ const stmts = {
       SUM(CASE WHEN status != 'completed' AND due >  @today THEN 1 ELSE 0 END) AS upcoming
     FROM tasks WHERE parent_id IS NULL
   `),
+  statsByPriority: db.prepare(`
+    SELECT
+      SUM(CASE WHEN priority = 'P1' THEN 1 ELSE 0 END) AS p1,
+      SUM(CASE WHEN priority = 'P2' THEN 1 ELSE 0 END) AS p2,
+      SUM(CASE WHEN priority = 'P3' THEN 1 ELSE 0 END) AS p3,
+      SUM(CASE WHEN priority IS NULL OR priority NOT IN ('P1','P2','P3') THEN 1 ELSE 0 END) AS none
+    FROM tasks WHERE status != 'completed' AND parent_id IS NULL
+  `),
   completionsByDay: db.prepare(`
     SELECT substr(completed_at, 1, 10) AS day, COUNT(*) AS n
     FROM tasks
@@ -762,6 +770,7 @@ const TaskDb = {
     const today = fmt(d);
 
     const totals = stmts.statsTotals.get({ today });
+    const byPriority = stmts.statsByPriority.get();
 
     // Completions per day for the last 7 days (zero-filled, oldest first).
     const byDay = {};
@@ -788,6 +797,12 @@ const TaskDb = {
         overdue: totals.overdue || 0,
         dueToday: totals.dueToday || 0,
         upcoming: totals.upcoming || 0,
+        byPriority: {
+          P1: byPriority.p1 || 0,
+          P2: byPriority.p2 || 0,
+          P3: byPriority.p3 || 0,
+          none: byPriority.none || 0,
+        },
       },
       upcomingTasks,
     };

@@ -38,6 +38,15 @@
     return node;
   };
 
+  // SVG elements can't go through el() (className is read-only on SVG), so
+  // they get this tiny createElementNS wrapper. Attribute values are always
+  // numeric/static strings here — CSP-safe.
+  function svgEl(tag, attrs = {}) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    return node;
+  }
+
   const ICONS = {
     check: '<svg class="icon" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>',
     calendar: '<svg class="icon" viewBox="0 0 24 24"><path d="M20 3h-1V1h-2v2H7V1H5v2H4c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 18H4V8h16v13z"/></svg>',
@@ -292,6 +301,7 @@
     startDashGreeting();
     const stats = await api('/api/stats');
     renderStatCards(stats);
+    renderPriorityRing(stats.open.byPriority);
     renderWeekChart(stats.completed.last7);
     renderUpcoming(stats.upcomingTasks);
   }
@@ -313,6 +323,61 @@
       container.appendChild(node);
       animateValue((v) => { value.textContent = String(Math.round(v)); }, 0, card.value);
     }
+  }
+
+  // Dashboard donut: open tasks split by priority (P1/P2/P3/none). Colors
+  // mirror .priority-pill / .cal-event.p-pX; segments are <circle> strokes
+  // with dasharray/dashoffset, rotated -90° so P1 starts at 12 o'clock.
+  function renderPriorityRing(byPriority) {
+    const container = $('#prioRing');
+    container.innerHTML = '';
+    const bp = byPriority || { P1: 0, P2: 0, P3: 0, none: 0 };
+    const counts = [
+      { label: 'P1', cls: 'ring-p1', n: bp.P1 || 0 },
+      { label: 'P2', cls: 'ring-p2', n: bp.P2 || 0 },
+      { label: 'P3', cls: 'ring-p3', n: bp.P3 || 0 },
+      { label: 'No priority', cls: 'ring-none', n: bp.none || 0 },
+    ];
+    const total = counts.reduce((sum, c) => sum + c.n, 0);
+
+    const R = 48, CIRC = 2 * Math.PI * R;
+    const svg = svgEl('svg', {
+      class: 'prio-ring', viewBox: '0 0 120 120', role: 'img',
+      'aria-label': 'Open tasks by priority: ' + counts.map((c) => `${c.label} ${c.n}`).join(', '),
+    });
+    const g = svgEl('g', { transform: 'rotate(-90 60 60)' });
+    // Track doubles as the empty state: when total is 0 the full muted ring shows.
+    g.appendChild(svgEl('circle', { class: 'prio-ring-track', cx: 60, cy: 60, r: R }));
+    let offset = 0;
+    for (const c of counts) {
+      if (!c.n) continue;
+      const len = (c.n / total) * CIRC;
+      g.appendChild(svgEl('circle', {
+        class: 'prio-ring-seg ' + c.cls, cx: 60, cy: 60, r: R,
+        'stroke-dasharray': `${len} ${CIRC - len}`, 'stroke-dashoffset': -offset,
+      }));
+      offset += len;
+    }
+    svg.appendChild(g);
+    const totalText = svgEl('text', {
+      class: 'prio-ring-total', x: 60, y: 60,
+      'text-anchor': 'middle', 'dominant-baseline': 'central',
+    });
+    totalText.textContent = '0';
+    svg.appendChild(totalText);
+    container.appendChild(svg);
+
+    const legend = el('div', { class: 'prio-legend' });
+    for (const c of counts) {
+      const row = el('div', { class: 'prio-legend-row' });
+      row.appendChild(el('span', { class: 'prio-legend-dot ' + c.cls }));
+      row.appendChild(el('span', {}, c.label));
+      row.appendChild(el('span', { class: 'prio-legend-count' }, String(c.n)));
+      legend.appendChild(row);
+    }
+    container.appendChild(legend);
+
+    animateValue((v) => { totalText.textContent = String(Math.round(v)); }, 0, total);
   }
 
   function renderWeekChart(days) {

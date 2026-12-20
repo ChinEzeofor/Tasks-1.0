@@ -4,7 +4,8 @@
 
   // ---- state ----
   const state = {
-    view: 'list',         // 'list' | 'dashboard' | 'focus' | 'calendar'
+    view: 'list',         // 'list' | 'dashboard' | 'focus' | 'calendar' | 'settings'
+    profile: { display_name: '' }, // local profile (no accounts) — sidebar chip
     lists: [],
     selectedListId: null,
     tasks: [],            // flat list for the selected list (parents + subtasks)
@@ -198,22 +199,24 @@
     await loadTasks();
   }
 
-  // ---- view switching (list <-> dashboard <-> focus <-> calendar) ----
+  // ---- view switching (list <-> dashboard <-> focus <-> calendar <-> settings) ----
   function renderView() {
     stopDashGreeting(); // cancel in-flight quote typing when views switch
     const dash = state.view === 'dashboard';
     const focus = state.view === 'focus';
     const cal = state.view === 'calendar';
+    const settings = state.view === 'settings';
     $('#dashboardArea').hidden = !dash;
     $('#focusArea').hidden = !focus;
     $('#calArea').hidden = !cal;
-    $('#taskArea').hidden = dash || focus || cal;
-    document.querySelector('.add-bar').hidden = dash || focus || cal;
+    $('#settingsArea').hidden = !settings;
+    $('#taskArea').hidden = dash || focus || cal || settings;
+    document.querySelector('.add-bar').hidden = dash || focus || cal || settings;
     $('#dashboardBtn').classList.toggle('active', dash);
     $('#focusBtn').classList.toggle('active', focus);
     $('#calendarBtn').classList.toggle('active', cal);
     const list = state.lists.find((l) => l.id === state.selectedListId);
-    const titles = { list: list ? list.title : 'Tasks', dashboard: 'Dashboard', focus: 'Focus', calendar: 'Calendar' };
+    const titles = { list: list ? list.title : 'Tasks', dashboard: 'Dashboard', focus: 'Focus', calendar: 'Calendar', settings: 'Settings' };
     $('#currentListTitle').textContent = titles[state.view];
     // renderTasks() re-applies the real visibility when we're back in list view.
     $('#clearCompletedBtn').style.visibility = state.view === 'list' ? 'visible' : 'hidden';
@@ -237,6 +240,208 @@
     } catch (err) {
       toast('Could not load stats: ' + err.message);
     }
+  }
+
+  // ---- settings view (profile, data & privacy — reached via the chip menu) ----
+  async function showSettings() {
+    state.view = 'settings';
+    renderView();
+    renderSidebar();
+    const sidebar = $('#sidebar');
+    const scrim = $('#sidebarScrim');
+    sidebar.classList.remove('open');
+    scrim.classList.remove('show');
+    closeChipMenu();
+    renderSettingsProfile();
+  }
+
+  function renderSettingsProfile() {
+    $('#settingsProfileName').textContent = state.profile.display_name || 'Not set';
+  }
+
+  // ---- local profile (display name for the sidebar chip; no accounts) ----
+  async function loadProfile() {
+    state.profile = await api('/api/profile');
+    renderProfileChip();
+    renderSettingsProfile();
+  }
+
+  // Initials for the avatar chip: up to two words, uppercased.
+  function initialsFor(name) {
+    const parts = name.trim().split(/\s+/).slice(0, 2);
+    return parts.map((p) => p.charAt(0).toUpperCase()).join('');
+  }
+
+  const PERSON_ICON = '<svg viewBox="0 0 24 24"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>';
+
+  function renderProfileChip() {
+    const name = state.profile.display_name;
+    // User text goes through textContent only; innerHTML is reserved for the
+    // static icon string so nothing user-derived can ever be parsed as markup.
+    if (name) $('#profileAvatar').textContent = initialsFor(name);
+    else $('#profileAvatar').innerHTML = PERSON_ICON;
+    $('#profileName').textContent = name || 'Set name';
+    $('#profileChip').title = name ? `${name} — profile and settings` : 'Set your display name';
+  }
+
+  // The chip menu is a fixed-position popover so the sidebar's scroll
+  // container never clips it (and it works in rail mode too).
+  function openChipMenu() {
+    const menu = $('#chipMenu');
+    const chip = $('#profileChip');
+    const rect = chip.getBoundingClientRect();
+    menu.hidden = false;
+    // Measure after it's visible, then clamp inside the viewport.
+    const mw = menu.offsetWidth;
+    const mh = menu.offsetHeight;
+    let left = rect.left;
+    if (left + mw > window.innerWidth - 8) left = window.innerWidth - mw - 8;
+    if (left < 8) left = 8;
+    let top = rect.top - mh - 8; // above the chip
+    if (top < 8) top = Math.min(rect.bottom + 8, window.innerHeight - mh - 8);
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+    chip.setAttribute('aria-expanded', 'true');
+  }
+
+  function closeChipMenu() {
+    $('#chipMenu').hidden = true;
+    $('#profileChip').setAttribute('aria-expanded', 'false');
+  }
+
+  // ---- profile name editor modal ----
+  function openProfileModal() {
+    closeChipMenu();
+    $('#profileNameInput').value = state.profile.display_name;
+    $('#profileScrim').hidden = false;
+    $('#profileNameInput').focus();
+    $('#profileNameInput').select();
+  }
+
+  function closeProfileModal() {
+    $('#profileScrim').hidden = true;
+  }
+
+  async function saveProfileName(e) {
+    e.preventDefault();
+    const name = $('#profileNameInput').value.trim();
+    if (!name) return; // server requires non-empty; nothing to do
+    try {
+      state.profile = await api('/api/profile', { method: 'PUT', body: { display_name: name } });
+      renderProfileChip();
+      renderSettingsProfile();
+      closeProfileModal();
+      toast('Profile saved.');
+    } catch (err) {
+      toast('Could not save profile: ' + err.message);
+    }
+  }
+
+  // ---- export my data (full JSON dump download) ----
+  async function exportData() {
+    try {
+      const res = await fetch('/api/export');
+      if (!res.ok) throw new Error(`Request failed (${res.status})`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = el('a', { href: url, download: 'tasks-export.json' });
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast('Export downloaded.');
+    } catch (err) {
+      toast('Export failed: ' + err.message);
+    }
+  }
+
+  // ---- delete all data (type-to-confirm wipe) ----
+  function openWipeModal() {
+    $('#wipeConfirmInput').value = '';
+    $('#wipeConfirmBtn').disabled = true;
+    $('#wipeScrim').hidden = false;
+    $('#wipeConfirmInput').focus();
+  }
+
+  function closeWipeModal() {
+    $('#wipeScrim').hidden = true;
+  }
+
+  async function wipeAllData() {
+    const btn = $('#wipeConfirmBtn');
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/data', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: 'DELETE' }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data && data.error ? data.error.message : `Request failed (${res.status})`);
+      }
+      closeWipeModal();
+      toast('All data deleted.');
+      // Everything is gone: reset client state and refresh from the server.
+      state.selectedListId = null;
+      state.expandedTaskId = null;
+      state.labelFilterId = null;
+      state.recurDraft = {};
+      state.tasks = [];
+      await loadProfile(); // back to the unset placeholder
+      await loadLists();   // empty list
+      await loadLabels();
+      renderSidebar();
+      renderTasks();
+      renderSettingsProfile();
+    } catch (err) {
+      toast('Delete failed: ' + err.message);
+      btn.disabled = $('#wipeConfirmInput').value !== 'DELETE';
+    }
+  }
+
+  // ---- report a problem (opt-in: nothing is sent until the form is submitted) ----
+  async function submitReport(e) {
+    e.preventDefault();
+    const what = $('#reportWhat').value.trim();
+    if (!what) return; // required field; the browser also blocks empty submits
+    const btn = $('#reportSubmitBtn');
+    const note = $('#reportNote');
+    btn.disabled = true;
+    note.hidden = true;
+    try {
+      // Raw fetch (not api()): a 501 "not configured" gets its own mailto
+      // fallback, and api() would collapse both into a plain Error.
+      const res = await fetch('/api/report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          what,
+          steps: $('#reportSteps').value.trim(),
+          contact: $('#reportContact').value.trim(),
+        }),
+      });
+      if (res.status === 501) {
+        showReportNote('Report delivery is not configured on this server — please email support@ezefamgroup.com instead.');
+        return;
+      }
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data && data.error ? data.error.message : `Request failed (${res.status})`);
+      }
+      $('#reportForm').reset();
+      showReportNote('Thanks — your report was sent. It included a timestamp and your browser’s user-agent string.');
+    } catch (err) {
+      showReportNote('Could not send the report: ' + err.message + ' You can also email support@ezefamgroup.com.');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function showReportNote(text) {
+    const note = $('#reportNote');
+    note.textContent = text;
+    note.hidden = false;
   }
 
   // ---- dashboard greeting + rotating quote ----
@@ -1888,6 +2093,51 @@
     $('#dashboardBtn').addEventListener('click', showDashboard);
     $('#focusBtn').addEventListener('click', showFocus);
     $('#calendarBtn').addEventListener('click', showCalendar);
+
+    // --- Phase 7: profile chip, settings, export/wipe/report ---
+    $('#profileChip').addEventListener('click', (e) => {
+      e.stopPropagation();
+      if ($('#chipMenu').hidden) openChipMenu();
+      else closeChipMenu();
+    });
+    $('#chipProfileBtn').addEventListener('click', openProfileModal);
+    $('#chipSettingsBtn').addEventListener('click', showSettings);
+    $('#chipMenu').addEventListener('click', (e) => {
+      // Menu items (including the privacy-policy link) dismiss the popover.
+      if (e.target.closest('.chip-menu-item')) closeChipMenu();
+    });
+    // Click anywhere else dismisses the chip menu.
+    document.addEventListener('click', (e) => {
+      if ($('#chipMenu').hidden) return;
+      const t = e.target;
+      if (t instanceof Element && (t.closest('#chipMenu') || t.closest('#profileChip'))) return;
+      closeChipMenu();
+    });
+    $('#editProfileBtn').addEventListener('click', openProfileModal);
+    $('#profileCloseBtn').addEventListener('click', closeProfileModal);
+    $('#profileScrim').addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeProfileModal();
+    });
+    $('#profileForm').addEventListener('submit', saveProfileName);
+    $('#exportDataBtn').addEventListener('click', exportData);
+    $('#wipeDataBtn').addEventListener('click', openWipeModal);
+    $('#wipeCloseBtn').addEventListener('click', closeWipeModal);
+    $('#wipeCancelBtn').addEventListener('click', closeWipeModal);
+    $('#wipeScrim').addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeWipeModal();
+    });
+    $('#wipeConfirmInput').addEventListener('input', () => {
+      $('#wipeConfirmBtn').disabled = $('#wipeConfirmInput').value !== 'DELETE';
+    });
+    $('#wipeConfirmBtn').addEventListener('click', wipeAllData);
+    $('#reportForm').addEventListener('submit', submitReport);
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (!$('#chipMenu').hidden) { closeChipMenu(); return; }
+      if (!$('#wipeScrim').hidden) { closeWipeModal(); return; }
+      if (!$('#profileScrim').hidden) closeProfileModal();
+    });
+
     $('#clearCompletedBtn').addEventListener('click', clearCompleted);
     $('#calPrevBtn').addEventListener('click', () => calGo(-1));
     $('#calNextBtn').addEventListener('click', () => calGo(1));
@@ -1942,6 +2192,7 @@
       const t = e.target;
       if (!(t instanceof Element)) return;
       if (t.closest('.modal-scrim')) return; // manage modal is on top; don't touch the list behind it
+      if (t.closest('#chipMenu') || t.closest('.sidebar-footer')) return; // profile chip UI
       if (t.closest('.task') || t.closest('.toast')) return;
       if (t.matches('input[type="date"]') || t.closest('.detail-field')) return;
       state.expandedTaskId = null;
@@ -1953,6 +2204,7 @@
   async function init() {
     bindEvents();
     setupFeedUrl();
+    loadProfile().catch(() => {}); // chip falls back to the placeholder on failure
     try {
       await loadLists();
       await loadLabels();

@@ -14,8 +14,9 @@ label filtering, focus mode — is available but revealed one click at a time
 first minute simple, not by how powerful they are.
 
 **Your data, your control.** No analytics, no telemetry, no external requests
-(the app's CSP blocks them). Export-my-data, delete-my-data and an optional
-opt-in diagnostics flow are planned (see Roadmap).
+(the app's CSP blocks them). Export everything as JSON, wipe it permanently
+behind a confirmation, and "Report a problem" sends only what you type — only
+after you press send. See [PRIVACY.md](PRIVACY.md).
 
 > **No login yet.** Anyone who can reach the server can read, change and
 > delete everything in it. Run it only on a machine or network you trust, and
@@ -40,6 +41,9 @@ Optional:
 npm run seed       # populate example lists/tasks (skips if DB already has data)
 PORT=8080 npm start
 DB_PATH=/some/other.db npm start
+# "Report a problem" delivery target — when unset, the form offers a
+# support-email fallback instead:
+REPORT_WEBHOOK_URL=https://example.test/report npm start
 ```
 
 Tests:
@@ -49,6 +53,9 @@ npm test           # recurrence rule parser unit tests (no server needed)
 npm run test:api   # recurrence integration tests (server must be running)
 node test-security.js  # input-validation / security regression suite
 node smoke-phase6.js   # Phase 6 API smoke test — labels, list colors (server must be running)
+node test-stats.js     # dashboard stats regression suite (server must be running)
+npm run test:privacy   # privacy & data-control tests — spawns scratch servers
+                       # on their own ports and temp DBs; never touches real data
 ```
 
 ## Features
@@ -111,6 +118,13 @@ node smoke-phase6.js   # Phase 6 API smoke test — labels, list colors (server 
 - iCal / ICS — subscribe to a live calendar feed of all dated open tasks
   (`/calendar.ics`), and export any single task as an `.ics` file from its
   detail editor. See "Calendar subscription" below
+- Privacy & data control (Settings, behind the sidebar's profile chip) —
+  "Export my data" downloads everything as JSON; "Delete my data" wipes the
+  database permanently behind a type-DELETE confirmation; "Report a problem"
+  sends only what you type — plus a timestamp and your browser's user-agent —
+  to the operator's report inbox, and only when you press send. The only
+  personal data is the chip's local display name. See
+  [PRIVACY.md](PRIVACY.md)
 - Subtasks — one level deep, added from the expanded task's detail view
 - "Clear completed" per list
 - Persistence across restarts (real SQLite file)
@@ -143,6 +157,11 @@ All endpoints under `/api/`, JSON in/out. Errors are
 | POST | `/labels` | create label `{ name, color? }` — idempotent on name (case-insensitive) |
 | PATCH | `/labels/:id` | update label `{ name?, color? }` — 409 if the name clashes with another label |
 | DELETE | `/labels/:id` | delete label and its task links |
+| GET | `/profile` | local profile — `{ display_name }` (no accounts exist) |
+| PUT | `/profile` | set the display name `{ display_name }` — 1–80 chars, trimmed |
+| GET | `/export` | full JSON dump of everything (attachment download) |
+| DELETE | `/data` | wipe all data permanently — body must be `{ confirm: "DELETE" }` |
+| POST | `/report` | forward `{ what, steps?, contact? }` to `REPORT_WEBHOOK_URL` — 501 when unset, 502 on delivery failure |
 
 Non-`/api/` endpoints:
 
@@ -150,6 +169,7 @@ Non-`/api/` endpoints:
 |---|---|---|
 | GET | `/calendar.ics` | subscribable ICS feed of all dated open tasks (`text/calendar`, inline) |
 | GET | `/api/tasks/:id.ics` | single-task ICS export (`text/calendar`, attachment; 404 if missing) |
+| GET | `/privacy` | privacy policy as `text/plain`, served from PRIVACY.md |
 
 Task shape: `{ id, title, notes, description, due, deadline, recurring,
 status: "needsAction" | "completed", completedAt, parentId, position,
@@ -207,20 +227,10 @@ so re-importing replaces rather than duplicates.
 
 Planned, in rough order of intent — not a schedule:
 
-- **Privacy & data control** — "Export my data" (full JSON dump) and
-  "Delete my data" (wipes everything, permanently). Diagnostics and
-  analytics stay strictly opt-in from day one. A "Report a problem" button
-  where the user reviews and chooses to send whatever they provide —
-  nothing is ever collected or transmitted without explicit permission,
-  and the privacy policy will say so.
 - **Calendar interop** — the ICS feed is read-only. Two-way sync (tasks
   living correctly in Google Calendar, with smart placement) needs Google
   sync via OAuth; Apple offers no public calendar API (CalDAV only).
   Roadmap until then.
-- **UI polish** — sidebar collapse to an icon rail on desktop, chart
-  count-up animations, calendar quick-view modal, day-of-week circle
-  picker for weekly recurrence, subscription settings, dashboard greeting
-  and rotating quotes, priority ring graph.
 - **Other platforms** — Apple Watch and Apple TV / Google TV apps are way
   later. The web app adapts to every screen size today.
 
@@ -232,11 +242,14 @@ tasks/
 ├── db.js             SQLite layer (schema, TaskDb, recurrence engine)
 ├── ics.js            RFC 5545 builders (VEVENTs, RRULE mapping)
 ├── seed.js           example data
+├── PRIVACY.md        privacy policy (served at /privacy)
 ├── test-recur.js     recurrence parser unit tests (npm test)
 ├── test-api-recur.js recurrence API tests (npm run test:api)
 ├── test-security.js  input-validation / security regression suite
+├── test-stats.js     dashboard stats regression suite
+├── test-privacy.js   privacy & data-control tests (spawns scratch servers)
 ├── smoke-phase6.js   Phase 6 API smoke test (needs a running server)
-├── public/           frontend (index.html, styles.css, app.js, fonts/)
+├── public/           frontend (index.html, styles.css, app.js, theme.js, fonts/)
 └── data/             tasks.db lives here (gitignored)
 ```
 

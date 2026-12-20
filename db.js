@@ -102,6 +102,17 @@ if (!listCols.includes('color')) {
   db.exec('ALTER TABLE task_lists ADD COLUMN color TEXT');
 }
 
+// Phase 7: local profile — a display name for the sidebar chip. No account
+// system exists; this is a single optional row (id = 1) the user sets on
+// demand. It is personal data, so export includes it and delete wipes it.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS profile (
+    id           INTEGER PRIMARY KEY CHECK (id = 1),
+    display_name TEXT    NOT NULL DEFAULT '',
+    updated_at   TEXT
+  );
+`);
+
 // Ensure a sensible default list exists on first run.
 const listCount = db.prepare('SELECT COUNT(*) AS n FROM task_lists').get().n;
 if (listCount === 0) {
@@ -892,6 +903,64 @@ const TaskDb = {
     }
     events.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.taskId - b.taskId));
     return { year, month, weeks, gridStart: startStr, gridEnd: endStr, events };
+  },
+
+  // ---- Phase 7: privacy & data control -------------------------------------
+
+  /** Local profile: the display name shown on the sidebar chip ('' when the
+   *  user has not set one). No accounts exist — this is just a label. */
+  getProfile() {
+    const row = db.prepare('SELECT display_name FROM profile WHERE id = 1').get();
+    return { display_name: row ? row.display_name : '' };
+  },
+
+  /** Set the display name (singleton row upsert). The server validates
+   *  before calling; this trims/caps defensively as well. */
+  setProfileName(name) {
+    const trimmed = String(name).trim().slice(0, 80);
+    db.prepare(
+      `INSERT INTO profile (id, display_name, updated_at) VALUES (1, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET display_name = excluded.display_name,
+                                     updated_at   = excluded.updated_at`
+    ).run(trimmed, now());
+    return { display_name: trimmed };
+  },
+
+  /** Full machine-readable dump of every row (GDPR Art. 15 access / Art. 20
+   *  portability). Raw column values as stored — no reshaping, nothing
+   *  dropped — so the JSON round-trips through a re-import someday. */
+  exportAll() {
+    const prof = db.prepare('SELECT display_name FROM profile WHERE id = 1').get();
+    return {
+      exported_at: now(),
+      app: 'tasks',
+      profile: prof ? { display_name: prof.display_name } : { display_name: '' },
+      task_lists: stmts.listLists.all(),
+      tasks: db.prepare('SELECT * FROM tasks ORDER BY id ASC').all(),
+      labels: db.prepare('SELECT * FROM labels ORDER BY id ASC').all(),
+      task_labels: db.prepare('SELECT * FROM task_labels ORDER BY task_id ASC, label_id ASC').all(),
+    };
+  },
+
+  /** Permanent wipe: every user row is deleted, then the database file is
+   *  compacted with VACUUM so deleted content is not recoverable from the
+   *  file's free pages. Deletes are explicit and ordered FK-safe (join
+   *  table and children before their parents); VACUUM runs outside the
+   *  transaction because SQLite refuses to compact inside one. */
+  deleteAll() {
+    db.exec('BEGIN');
+    try {
+      db.exec('DELETE FROM task_labels');
+      db.exec('DELETE FROM tasks');
+      db.exec('DELETE FROM task_lists');
+      db.exec('DELETE FROM labels');
+      db.exec('DELETE FROM profile');
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    db.exec('VACUUM');
   },
 };
 

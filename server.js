@@ -31,8 +31,18 @@
  *
  *   GET    /calendar.ics                        subscribable iCal feed (open tasks, RRULEs)
  *   GET    /api/tasks/:id.ics                   single-task calendar export
+ *
+ * Phase 7 — privacy & data control:
+ *   GET    /api/profile                         local display name for the chip
+ *   PUT    /api/profile                         { display_name } (<= 80 chars)
+ *   GET    /api/export                          full JSON dump (download)
+ *   DELETE /api/data                            permanent wipe; requires { confirm: "DELETE" }
+ *   POST   /api/report                          { what, steps?, contact? } -> forwards to
+ *                                               REPORT_WEBHOOK_URL env (501 when unset)
+ *   GET    /privacy                             privacy policy (serves PRIVACY.md)
  */
 
+const fs = require('fs');
 const path = require('path');
 const express = require('express');
 const { TaskDb, parseRecurRule, isValidDateOnly, LABEL_COLORS, PRIORITIES } = require('./db');
@@ -467,6 +477,101 @@ app.get('/calendar.ics', (req, res) => {
   res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
   res.setHeader('Content-Disposition', 'inline; filename="tasks.ics"');
   res.send(buildCalendarIcs(TaskDb.getIcsTasks(), 'Tasks'));
+});
+
+// --- Phase 7: privacy & data control ----------------------------------------
+
+// Local profile — display name for the sidebar chip (no account system).
+app.get('/api/profile', (req, res) => {
+  res.json(TaskDb.getProfile());
+});
+
+app.put('/api/profile', (req, res) => {
+  const { display_name } = req.body || {};
+  if (typeof display_name !== 'string' || !display_name.trim()) {
+    return sendError(res, 400, 'Field "display_name" must be a non-empty string.');
+  }
+  if (display_name.trim().length > 80) {
+    return sendError(res, 400, 'Field "display_name" must be 80 characters or fewer.');
+  }
+  res.json(TaskDb.setProfileName(display_name));
+});
+
+// "Export my data" — full JSON dump as a download (GDPR Art. 20 portability).
+app.get('/api/export', (req, res) => {
+  const dump = TaskDb.exportAll();
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="tasks-export.json"');
+  res.send(JSON.stringify(dump, null, 2));
+});
+
+// "Delete my data" — permanent wipe, no recovery. The confirm field is
+// defense-in-depth against stray scripts or crawlers hitting the endpoint;
+// the UI additionally requires the user to type DELETE.
+app.delete('/api/data', (req, res) => {
+  const { confirm } = req.body || {};
+  if (confirm !== 'DELETE') {
+    return sendError(res, 400, 'Missing or invalid "confirm" field: send { "confirm": "DELETE" } to permanently delete all data.');
+  }
+  TaskDb.deleteAll();
+  res.status(204).end();
+});
+
+// "Report a problem" — the form payload is forwarded to the operator's
+// webhook (REPORT_WEBHOOK_URL). Nothing is stored or transmitted unless the
+// user submits the form and the operator has configured a receiver.
+const REPORT_MAX_FIELD = 4000; // generous cap; express.json already limits the body to 100kb
+app.post('/api/report', async (req, res) => {
+  const { what, steps, contact } = req.body || {};
+  if (typeof what !== 'string' || !what.trim()) {
+    return sendError(res, 400, 'Field "what" must be a non-empty string describing what happened.');
+  }
+  const payload = {
+    what: what.trim().slice(0, REPORT_MAX_FIELD),
+    steps: typeof steps === 'string' ? steps.trim().slice(0, REPORT_MAX_FIELD) : '',
+    contact: typeof contact === 'string' ? contact.trim().slice(0, 320) : '',
+    reported_at: new Date().toISOString(),
+    user_agent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'].slice(0, 320) : '',
+  };
+
+  const webhook = process.env.REPORT_WEBHOOK_URL;
+  if (!webhook) {
+    // Not configured: tell the client so it can fall back to a mailto link.
+    return sendError(res, 501, 'Report delivery is not configured on this server.');
+  }
+
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 10_000);
+    let upstream;
+    try {
+      upstream = await fetch(webhook, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: ctrl.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!upstream.ok) {
+      return sendError(res, 502, 'The report could not be delivered. Please try again or email support directly.');
+    }
+    res.status(202).json({ ok: true });
+  } catch {
+    sendError(res, 502, 'The report could not be delivered. Please try again or email support directly.');
+  }
+});
+
+// Privacy policy — served from the canonical PRIVACY.md in the repo root so
+// the in-app link always shows the current policy (GDPR/CCPA transparency).
+app.get('/privacy', (req, res) => {
+  try {
+    const md = fs.readFileSync(path.join(__dirname, 'PRIVACY.md'), 'utf8');
+    res.type('text/plain; charset=utf-8').send(md);
+  } catch {
+    sendError(res, 404, 'Privacy policy not found.');
+  }
 });
 
 // --- fallback: send the SPA for any non-API route --------------------------

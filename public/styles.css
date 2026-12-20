@@ -1406,6 +1406,188 @@ html[data-theme="dark"] .cal-event.p-p3 { border-left-color: oklch(0.72 0.14 255
 .qv-loading { font-size: 13px; color: var(--text-dim); }
 .qv-loading.qv-error { color: var(--text-secondary); }
 
+/* ===== Sidebar footer: profile chip (Phase 7) ===== */
+.sidebar-footer {
+  padding: 10px 12px 14px;
+  border-top: 1px solid var(--border-light);
+}
+.profile-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: none;
+  font: inherit;
+  font-size: 14px;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+.profile-chip:hover { background: var(--hover); }
+.profile-chip[aria-expanded="true"] { background: var(--active-fill); }
+.profile-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  color: var(--accent-fg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+  overflow: hidden;
+  user-select: none;
+}
+.profile-avatar svg { width: 18px; height: 18px; fill: currentColor; }
+.profile-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Rail mode: avatar-only chip, centered like the nav icons. */
+.sidebar.rail .sidebar-footer { padding: 8px; }
+.sidebar.rail .profile-chip { justify-content: center; padding: 8px; }
+.sidebar.rail .profile-name { display: none; }
+
+/* Chip menu popover — positioned by app.js (fixed), so the sidebar's
+   scroll container never clips it and it works in rail mode. */
+.chip-menu {
+  position: fixed;
+  z-index: 55; /* above the mobile sidebar (50), below modals (60) */
+  min-width: 208px;
+  background: var(--surface);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow), 0 8px 30px rgba(0, 0, 0, 0.14);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.chip-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
+  font-size: 13.5px;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  text-decoration: none;
+}
+.chip-menu-item:hover { background: var(--hover); }
+.chip-menu-item .icon { width: 17px; height: 17px; color: var(--text-secondary); }
+
+/* ===== Settings view (profile, data & privacy) ===== */
+.settings-view {
+  flex: 1;
+  overflow-y: auto;
+  padding: 24px 32px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.settings-title { font-size: 20px; font-weight: 500; margin: 0; }
+.settings-sub { font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary); margin: 4px 0 0; }
+.settings-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 16px 20px;
+  max-width: 640px;
+}
+.settings-card-title { font-size: 15px; font-weight: 500; margin: 0 0 6px; }
+.settings-card-sub {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  margin: 0 0 12px;
+}
+.settings-card-sub:last-child { margin-bottom: 0; }
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.settings-row-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.settings-row-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+.settings-row-value { font-size: 14px; overflow-wrap: anywhere; }
+.settings-danger { border-color: color-mix(in oklab, var(--red) 35%, var(--border-light)); }
+
+/* Report form + wipe/profile modal pieces */
+.report-form { display: flex; flex-direction: column; gap: 8px; }
+.report-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+.report-textarea { resize: vertical; min-height: 0; }
+.report-actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 4px; }
+.report-mailto {
+  font-size: 13px;
+  color: var(--accent-text);
+  text-decoration: none;
+}
+.report-mailto:hover { text-decoration: underline; }
+.report-note {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  background: var(--surface-cut);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  padding: 9px 12px;
+  margin: 4px 0 0;
+}
+.wipe-desc { font-size: 13.5px; line-height: 1.55; color: var(--text-secondary); margin: 0 0 14px; }
+.wipe-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 20px 18px;
+}
+.profile-form-row { display: flex; justify-content: flex-end; margin-top: 12px; }
+.danger-btn {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 7px 20px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--red);
+  background: none;
+  color: var(--red);
+  cursor: pointer;
+}
+.danger-btn:hover { background: var(--red-soft); }
+.danger-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.danger-btn:disabled:hover { background: none; }
+.manage-submit:disabled { opacity: 0.5; cursor: not-allowed; }
+.manage-submit:disabled:hover { filter: none; }
+
 /* ===== Responsive ===== */
 @media (max-width: 768px) {
   .sidebar {

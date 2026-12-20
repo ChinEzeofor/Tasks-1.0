@@ -13,7 +13,8 @@
     "test": "node test-recur.js",
     "test:api": "node test-api-recur.js",
     "test:security": "node test-security.js",
-    "test:stats": "node test-stats.js"
+    "test:stats": "node test-stats.js",
+    "test:privacy": "node test-privacy.js"
   },
   "dependencies": {
     "better-sqlite3": "^11.8.1",

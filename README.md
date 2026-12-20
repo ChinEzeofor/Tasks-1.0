@@ -177,7 +177,9 @@ due date, anchor date, or deadline — all-day `VEVENT`s with stable UIDs
 (`task-<id>@gtclone`), `PRIORITY` mapped from P1/P2/P3, labels as
 `CATEGORIES`, and `RRULE` mapped 1:1 from the recurrence grammar (no
 `COUNT`/`UNTIL` — recurring tasks repeat forever). The calendar view shows
-the same feed URL under the month grid, with a copy button.
+the same feed URL under the month grid, with a copy button and a
+"How to subscribe" disclosure with per-app instructions (Apple, Google,
+Outlook).
 
 Subscribing:
 

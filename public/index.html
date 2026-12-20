@@ -125,6 +125,16 @@
           <span class="cal-subscribe-label">Subscribe with a calendar app:</span>
           <code class="cal-feed-url" id="calFeedUrl"></code>
           <button class="text-btn" id="calFeedCopyBtn" title="Copy feed URL">Copy</button>
+          <details class="cal-sub-help">
+            <summary>How to subscribe</summary>
+            <div class="cal-sub-help-body">
+              <p><strong>Apple Calendar (macOS):</strong> File → New Calendar Subscription → paste the URL. Auto-refresh is configurable.</p>
+              <p><strong>Apple Calendar (iOS/iPadOS):</strong> Settings → Calendar → Accounts → Add Subscribed Calendar → paste the URL.</p>
+              <p><strong>Google Calendar:</strong> Other calendars → Add by URL → paste the URL. Google refreshes subscribed calendars roughly once a day, and the URL must be publicly reachable — a <code>localhost</code> URL only works on the machine running the server.</p>
+              <p><strong>Outlook:</strong> not supported — Outlook does not accept ICS subscriptions (import only).</p>
+              <p class="cal-sub-help-note">The feed is read-only and unauthenticated: anyone who can reach the server can see every dated open task.</p>
+            </div>
+          </details>
         </div>
       </section>
 

@@ -1127,6 +1127,31 @@ html[data-theme="dark"] .cal-event.p-p3 { border-left-color: oklch(0.72 0.14 255
   overflow-x: auto;
   max-width: 100%;
 }
+/* Per-app subscription instructions, disclosed on demand. */
+.cal-sub-help { flex-basis: 100%; }
+.cal-sub-help summary {
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  user-select: none;
+  width: fit-content;
+}
+.cal-sub-help-body {
+  display: grid;
+  gap: 6px;
+  padding: 8px 0 2px;
+  max-width: 640px;
+}
+.cal-sub-help-body p { margin: 0; font-size: 12px; line-height: 1.5; color: var(--text-secondary); }
+.cal-sub-help-body code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background: var(--surface-cut);
+  border-radius: var(--radius-sm);
+  padding: 1px 4px;
+}
+.cal-sub-help-note { opacity: 0.8; }
 
 /* ===== Sidebar labels ===== */
 .sidebar-section-labels { border-top: 1px solid var(--border-light); margin-top: 2px; padding-top: 18px; }

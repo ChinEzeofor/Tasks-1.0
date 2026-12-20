@@ -5,7 +5,7 @@
   // ---- state ----
   const state = {
     view: 'list',         // 'list' | 'dashboard' | 'focus' | 'calendar' | 'settings'
-    profile: { display_name: '' }, // local profile (no accounts) — sidebar chip
+    profile: { display_name: '', has_avatar: false }, // local profile (no accounts) — sidebar chip
     lists: [],
     selectedListId: null,
     tasks: [],            // flat list for the selected list (parents + subtasks)
@@ -257,9 +257,10 @@
 
   function renderSettingsProfile() {
     $('#settingsProfileName').textContent = state.profile.display_name || 'Not set';
+    $('#settingsProfilePhoto').textContent = state.profile.has_avatar ? 'Set' : 'Not set';
   }
 
-  // ---- local profile (display name for the sidebar chip; no accounts) ----
+  // ---- local profile (display name + photo for the sidebar chip; no accounts) ----
   async function loadProfile() {
     state.profile = await api('/api/profile');
     renderProfileChip();
@@ -276,10 +277,21 @@
 
   function renderProfileChip() {
     const name = state.profile.display_name;
+    const box = $('#profileAvatar');
+    box.textContent = '';
     // User text goes through textContent only; innerHTML is reserved for the
     // static icon string so nothing user-derived can ever be parsed as markup.
-    if (name) $('#profileAvatar').textContent = initialsFor(name);
-    else $('#profileAvatar').innerHTML = PERSON_ICON;
+    // The photo is a same-origin <img> (CSP img-src 'self'), never a data URL.
+    if (state.profile.has_avatar) {
+      const img = document.createElement('img');
+      img.src = '/api/profile/avatar'; // no-store on the server, so always fresh
+      img.alt = '';
+      box.appendChild(img);
+    } else if (name) {
+      box.textContent = initialsFor(name);
+    } else {
+      box.innerHTML = PERSON_ICON;
+    }
     $('#profileName').textContent = name || 'Set name';
     $('#profileChip').title = name ? `${name} — profile and settings` : 'Set your display name';
   }
@@ -309,10 +321,22 @@
     $('#profileChip').setAttribute('aria-expanded', 'false');
   }
 
-  // ---- profile name editor modal ----
+  // ---- profile editor modal (display name + photo) ----
+  // pendingAvatar tracks what the modal will save:
+  //   undefined = leave the stored photo untouched
+  //   null      = remove the stored photo
+  //   string    = replace it with this (already-downscaled) data URL
+  let pendingAvatar;
+  // Snapshot of pendingAvatar taken when "Remove photo" is clicked, so
+  // "Undo removal" can bring the photo back before anything is saved.
+  let avatarBeforeRemove;
+
   function openProfileModal() {
     closeChipMenu();
+    pendingAvatar = undefined;
+    avatarBeforeRemove = undefined;
     $('#profileNameInput').value = state.profile.display_name;
+    renderProfilePreview();
     $('#profileScrim').hidden = false;
     $('#profileNameInput').focus();
     $('#profileNameInput').select();
@@ -322,12 +346,94 @@
     $('#profileScrim').hidden = true;
   }
 
+  // Big circular preview inside the modal: pending photo > stored photo >
+  // initials > person icon. Same textContent/innerHTML discipline as the chip.
+  function renderProfilePreview() {
+    const box = $('#profileAvatarPreview');
+    box.textContent = '';
+    if (typeof pendingAvatar === 'string') {
+      const img = document.createElement('img');
+      img.src = pendingAvatar; // data URL produced by our own canvas below
+      img.alt = '';
+      box.appendChild(img);
+    } else if (pendingAvatar === undefined && state.profile.has_avatar) {
+      const img = document.createElement('img');
+      img.src = '/api/profile/avatar';
+      img.alt = '';
+      box.appendChild(img);
+    } else {
+      const name = $('#profileNameInput').value.trim() || state.profile.display_name;
+      if (name) box.textContent = initialsFor(name);
+      else box.innerHTML = PERSON_ICON;
+    }
+    // Offer "Remove" only while a photo is shown; offer "Undo removal" only
+    // in the removed-but-unsaved state, so removal is never a one-way door.
+    const photoShown =
+      typeof pendingAvatar === 'string' || (pendingAvatar === undefined && state.profile.has_avatar);
+    $('#profilePhotoRemoveBtn').hidden = !photoShown;
+    $('#profilePhotoUndoBtn').hidden = pendingAvatar !== null;
+  }
+
+  // Center-crop the picked image to a square and downscale to 256 px as a
+  // JPEG data URL — small enough for the server's 64 KB cap by a wide margin.
+  // Reads the file as a data: URL rather than a blob: URL on purpose: the
+  // page CSP allows img-src 'self' data: but not blob:, so a blob: URL would
+  // be blocked before the image ever decoded.
+  function downscaleToDataUrl(file, size) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('could not read file'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const side = Math.min(img.naturalWidth, img.naturalHeight);
+          if (!side) return reject(new Error('image has no pixels'));
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          // Center square crop: the largest square that fits, drawn to fill.
+          const sx = (img.naturalWidth - side) / 2;
+          const sy = (img.naturalHeight - side) / 2;
+          ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+          resolve(canvas.toDataURL('image/jpeg', 0.85));
+        };
+        img.onerror = () => reject(new Error('could not decode image'));
+        img.src = reader.result; // data: URL — allowed by img-src
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function onProfilePhotoPicked(e) {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = ''; // allow re-picking the same file afterwards
+    if (!file) return;
+    if (!/^image\//.test(file.type)) {
+      toast('Please choose an image file.');
+      return;
+    }
+    try {
+      pendingAvatar = await downscaleToDataUrl(file, 256);
+      renderProfilePreview();
+    } catch {
+      toast('Could not read that image.');
+    }
+  }
+
   async function saveProfileName(e) {
     e.preventDefault();
     const name = $('#profileNameInput').value.trim();
-    if (!name) return; // server requires non-empty; nothing to do
+    if (!name) {
+      // The server rejects an empty name, so don't fire a request that would
+      // fail — say why instead of silently doing nothing.
+      toast('Enter a name for your profile first.');
+      return;
+    }
+    const body = { display_name: name };
+    if (pendingAvatar !== undefined) body.avatar = pendingAvatar; // null or data URL
     try {
-      state.profile = await api('/api/profile', { method: 'PUT', body: { display_name: name } });
+      state.profile = await api('/api/profile', { method: 'PUT', body });
       renderProfileChip();
       renderSettingsProfile();
       closeProfileModal();
@@ -2119,6 +2225,22 @@
       if (e.target === e.currentTarget) closeProfileModal();
     });
     $('#profileForm').addEventListener('submit', saveProfileName);
+    $('#profilePhotoBtn').addEventListener('click', () => $('#profilePhotoInput').click());
+    $('#profilePhotoInput').addEventListener('change', onProfilePhotoPicked);
+    $('#profilePhotoRemoveBtn').addEventListener('click', () => {
+      avatarBeforeRemove = pendingAvatar; // remember what we're removing
+      pendingAvatar = null;
+      renderProfilePreview();
+    });
+    $('#profilePhotoUndoBtn').addEventListener('click', () => {
+      pendingAvatar = avatarBeforeRemove;
+      avatarBeforeRemove = undefined;
+      renderProfilePreview();
+    });
+    // Live initials in the preview while typing (only when no photo is shown).
+    $('#profileNameInput').addEventListener('input', () => {
+      if (pendingAvatar === undefined && !state.profile.has_avatar) renderProfilePreview();
+    });
     $('#exportDataBtn').addEventListener('click', exportData);
     $('#wipeDataBtn').addEventListener('click', openWipeModal);
     $('#wipeCloseBtn').addEventListener('click', closeWipeModal);

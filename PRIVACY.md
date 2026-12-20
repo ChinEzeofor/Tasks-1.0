@@ -21,10 +21,11 @@ The server stores only what you create in it:
 
 - Task lists, tasks, subtasks, notes, due dates, priorities, labels, and
   list colors.
-- A **display name** for your profile (the chip at the bottom of the
-  sidebar). It is stored in the same database as your tasks, is never sent
-  anywhere, and is deleted along with everything else if you wipe the app.
-  You can also simply leave it unset — the app works fully without it.
+- A **display name and an optional photo** for your profile (the chip at
+  the bottom of the sidebar). Photos are stored as raw bytes in the same
+  database as your tasks, are never sent anywhere, and are deleted along
+  with everything else if you wipe the app. Both are optional — the app
+  works fully without them.
 - The iCal feed (`/calendar.ics`) exposes your dated open tasks to anyone
   who knows the URL. It is read-only and unauthenticated — treat the feed
   URL like a password and don't share it beyond machines you trust.
@@ -57,12 +58,12 @@ directly in the app:
 
 - **Access / portability (GDPR Art. 15 & 20):** *Settings → Export my
   data* downloads a complete JSON dump — every list, task, label, and
-  your profile name.
+  your profile name and photo.
 - **Erasure (GDPR Art. 17):** *Settings → Delete my data* permanently
-  erases everything, including your profile name, with no recovery path.
-  Type `DELETE` to confirm.
+  erases everything, including your profile name and photo, with no
+  recovery path. Type `DELETE` to confirm.
 - **Correction (GDPR Art. 16):** edit anything in place; the display name
-  is editable under *Settings → Profile*.
+  and photo are editable under *Settings → Profile*.
 - **CCPA/CPRA:** this app does not "sell" or "share" personal information
   (as those terms are defined), and collects none beyond what you
   explicitly create or submit.

@@ -1,8 +1,8 @@
 // Phase 7 privacy & data-control API tests.
 // Runs: npm run test:privacy
 // Spawns a SCRATCH server (own port, own temp DB, own report webhook) — it
-// never touches the real :3000 server or real data. Covers: profile
-// validation, export dump, report forwarding (202/501/502/truncation),
+// never touches the real :3000 server or real data. Covers: profile name +
+// photo validation, export dump, report forwarding (202/501/502/truncation),
 // /privacy, and the DELETE /api/data wipe contract.
 const { spawn } = require('child_process');
 const http = require('http');
@@ -125,6 +125,54 @@ function startWebhook() {
     r = await api(BASE, 'PUT', '/api/profile', { display_name: '  Ada Lovelace  ' });
     check(r.status === 200 && r.json.display_name === 'Ada Lovelace', 'PUT /api/profile trims whitespace');
 
+    // --- 1b. profile photo -------------------------------------------------
+    // A real, tiny 1x1 PNG. The server stores and serves raw bytes; it never
+    // decodes or re-encodes the image, so a byte-for-byte round trip must hold.
+    const PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const PNG_URL = `data:image/png;base64,${PNG_B64}`;
+
+    r = await api(BASE, 'GET', '/api/profile/avatar');
+    check(r.status === 404, `GET /api/profile/avatar -> 404 when unset (got ${r.status})`);
+
+    r = await api(BASE, 'PUT', '/api/profile', { display_name: 'Ada Lovelace', avatar: PNG_URL });
+    check(r.status === 200 && r.json.has_avatar === true,
+      `PUT /api/profile stores an avatar data URL (got ${r.status})`);
+
+    let avRes = await fetch(BASE + '/api/profile/avatar');
+    const avBuf = Buffer.from(await avRes.arrayBuffer());
+    check(avRes.status === 200 && (avRes.headers.get('content-type') || '') === 'image/png'
+      && (avRes.headers.get('cache-control') || '') === 'no-store',
+      `GET /api/profile/avatar serves image/png with no-store (got ${avRes.status}, ${avRes.headers.get('content-type')})`);
+    check(avBuf.equals(Buffer.from(PNG_B64, 'base64')), 'served avatar bytes match what was uploaded');
+
+    // avatar omitted = unchanged — a name-only save must not wipe the photo
+    r = await api(BASE, 'PUT', '/api/profile', { display_name: 'Ada L.' });
+    check(r.status === 200 && r.json.has_avatar === true && r.json.display_name === 'Ada L.',
+      'PUT without avatar keeps the stored photo');
+
+    for (const [label, bad] of [
+      ['gif data URL', 'data:image/gif;base64,R0lGOD'],
+      ['html data URL', 'data:text/html;base64,PHNjcmlwdD4='],
+      ['non-data string', 'https://example.com/x.png'],
+      ['number', 42],
+    ]) {
+      r = await api(BASE, 'PUT', '/api/profile', { display_name: 'Ada L.', avatar: bad });
+      check(r.status === 400, `PUT /api/profile rejects ${label} avatar (got ${r.status})`);
+    }
+    r = await api(BASE, 'GET', '/api/profile');
+    check(r.json.has_avatar === true, 'rejected avatar uploads leave the stored photo untouched');
+
+    // Over the 64 KB cap: 70,000 bytes encode to ~91 KB of base64 — still
+    // inside express's 100 KB body limit, so it reaches the server's own
+    // size check rather than dying as a 413 at the parser.
+    const bigAv = 'data:image/png;base64,' + Buffer.alloc(70000, 7).toString('base64');
+    r = await api(BASE, 'PUT', '/api/profile', { display_name: 'Ada L.', avatar: bigAv });
+    check(r.status === 400, `PUT /api/profile rejects an avatar over 64 KB (got ${r.status})`);
+
+    // Restore the name the export check below expects; the photo must survive.
+    r = await api(BASE, 'PUT', '/api/profile', { display_name: 'Ada Lovelace' });
+    check(r.status === 200 && r.json.has_avatar === true, 'photo survives a name-only rename');
+
     // --- 2. export -------------------------------------------------------
     r = await api(BASE, 'GET', '/api/export');
     const disp = r.headers.get('content-disposition') || '';
@@ -135,10 +183,19 @@ function startWebhook() {
       'export has app name + exported_at');
     check(dump && dump.profile && dump.profile.display_name === 'Ada Lovelace',
       'export includes the profile display name');
+    check(dump && dump.profile && dump.profile.avatar_mime === 'image/png'
+      && dump.profile.avatar_base64 === PNG_B64,
+      'export includes the profile photo as base64');
     check(dump && Array.isArray(dump.task_lists) && dump.task_lists.some((l) => l.title === 'My Task List'),
       'export includes the seeded list (scratch DB seeded at startup)');
     check(dump && Array.isArray(dump.tasks) && Array.isArray(dump.labels) && Array.isArray(dump.task_labels),
       'export includes tasks/labels/task_labels arrays');
+
+    // --- 2b. photo removal --------------------------------------------------
+    r = await api(BASE, 'PUT', '/api/profile', { display_name: 'Ada Lovelace', avatar: null });
+    check(r.status === 200 && r.json.has_avatar === false, 'avatar: null removes the stored photo');
+    r = await api(BASE, 'GET', '/api/profile/avatar');
+    check(r.status === 404, 'removed photo is gone (GET /api/profile/avatar -> 404)');
 
     // --- 3. report: webhook configured ------------------------------------
     r = await api(BASE, 'POST', '/api/report', { what: 'Calendar shows wrong month', steps: '1. open calendar', contact: 'user@example.com' });
@@ -179,6 +236,11 @@ function startWebhook() {
       'GET /privacy serves the policy as text/plain');
 
     // --- 6. wipe ------------------------------------------------------------
+    // Re-set the photo first, so the checks below prove the wipe erases a
+    // STORED photo — not merely one that was already removed.
+    r = await api(BASE, 'PUT', '/api/profile', { display_name: 'Ada Lovelace', avatar: PNG_URL });
+    check(r.status === 200 && r.json.has_avatar === true, 'photo re-set before the wipe');
+
     r = await api(BASE, 'DELETE', '/api/data');
     check(r.status === 400 && r.json && r.json.error.message.includes('confirm'),
       `DELETE /api/data without confirm -> 400 (got ${r.status})`);
@@ -192,10 +254,12 @@ function startWebhook() {
     check(Array.isArray(r.json) && r.json.length === 0,
       'after wipe: no task lists (and no re-seed)');
     r = await api(BASE, 'GET', '/api/profile');
-    check(r.json && r.json.display_name === '', 'after wipe: profile name is gone');
+    check(r.json && r.json.display_name === '' && r.json.has_avatar === false,
+      'after wipe: profile name and photo are gone');
     r = await api(BASE, 'GET', '/api/export');
     check(r.json && r.json.task_lists.length === 0 && r.json.tasks.length === 0
-      && r.json.labels.length === 0 && r.json.profile.display_name === '',
+      && r.json.labels.length === 0 && r.json.profile.display_name === ''
+      && r.json.profile.avatar_base64 === null,
       'after wipe: export is completely empty');
   } catch (err) {
     fail++;

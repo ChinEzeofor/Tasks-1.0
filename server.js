@@ -34,7 +34,9 @@
  *
  * Phase 7 — privacy & data control:
  *   GET    /api/profile                         local display name for the chip
- *   PUT    /api/profile                         { display_name } (<= 80 chars)
+ *   PUT    /api/profile                         { display_name, avatar? } (name <= 80 chars;
+ *                                               avatar is a PNG/JPEG/WebP data URL or null)
+ *   GET    /api/profile/avatar                  the stored photo (404 when unset)
  *   GET    /api/export                          full JSON dump (download)
  *   DELETE /api/data                            permanent wipe; requires { confirm: "DELETE" }
  *   POST   /api/report                          { what, steps?, contact? } -> forwards to
@@ -481,20 +483,49 @@ app.get('/calendar.ics', (req, res) => {
 
 // --- Phase 7: privacy & data control ----------------------------------------
 
-// Local profile — display name for the sidebar chip (no account system).
+// Local profile — display name and photo for the sidebar chip (no account
+// system). The photo arrives as a data URL, is validated here (mime + size),
+// and is stored as raw bytes; it is served back by GET /api/profile/avatar.
+const AVATAR_DATA_URL = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
+const AVATAR_MAX_BYTES = 64 * 1024; // ~86 KB as base64 — inside the 100 KB body limit
+
 app.get('/api/profile', (req, res) => {
   res.json(TaskDb.getProfile());
 });
 
+app.get('/api/profile/avatar', (req, res) => {
+  const av = TaskDb.getProfileAvatar();
+  if (!av) return sendError(res, 404, 'No profile photo set.');
+  res.setHeader('Content-Type', av.mime);
+  res.setHeader('Cache-Control', 'no-store'); // the chip must never show a stale photo
+  res.send(av.data);
+});
+
 app.put('/api/profile', (req, res) => {
-  const { display_name } = req.body || {};
+  const { display_name, avatar } = req.body || {};
   if (typeof display_name !== 'string' || !display_name.trim()) {
     return sendError(res, 400, 'Field "display_name" must be a non-empty string.');
   }
   if (display_name.trim().length > 80) {
     return sendError(res, 400, 'Field "display_name" must be 80 characters or fewer.');
   }
-  res.json(TaskDb.setProfileName(display_name));
+  // avatar is optional: omitted = keep the current photo, null = remove it,
+  // string = replace it with a PNG/JPEG/WebP data URL.
+  if (avatar !== undefined && avatar !== null) {
+    const m = typeof avatar === 'string' && avatar.match(AVATAR_DATA_URL);
+    if (!m) {
+      return sendError(res, 400, 'Field "avatar" must be a PNG/JPEG/WebP data URL or null.');
+    }
+    const buf = Buffer.from(m[2], 'base64');
+    if (buf.length === 0 || buf.length > AVATAR_MAX_BYTES) {
+      return sendError(res, 400, 'Profile photo is too large (64 KB maximum).');
+    }
+    TaskDb.setProfileAvatar(`image/${m[1]}`, buf);
+  } else if (avatar === null) {
+    TaskDb.setProfileAvatar(null, null);
+  }
+  TaskDb.setProfileName(display_name);
+  res.json(TaskDb.getProfile());
 });
 
 // "Export my data" — full JSON dump as a download (GDPR Art. 20 portability).

@@ -123,7 +123,7 @@ npm run test:privacy   # privacy & data-control tests — spawns scratch servers
   database permanently behind a type-DELETE confirmation; "Report a problem"
   sends only what you type — plus a timestamp and your browser's user-agent —
   to the operator's report inbox, and only when you press send. The only
-  personal data is the chip's local display name. See
+  personal data is the chip's local display name and optional photo. See
   [PRIVACY.md](PRIVACY.md)
 - Subtasks — one level deep, added from the expanded task's detail view
 - "Clear completed" per list
@@ -157,8 +157,9 @@ All endpoints under `/api/`, JSON in/out. Errors are
 | POST | `/labels` | create label `{ name, color? }` — idempotent on name (case-insensitive) |
 | PATCH | `/labels/:id` | update label `{ name?, color? }` — 409 if the name clashes with another label |
 | DELETE | `/labels/:id` | delete label and its task links |
-| GET | `/profile` | local profile — `{ display_name }` (no accounts exist) |
-| PUT | `/profile` | set the display name `{ display_name }` — 1–80 chars, trimmed |
+| GET | `/profile` | local profile — `{ display_name, has_avatar }` (no accounts exist) |
+| PUT | `/profile` | set `{ display_name, avatar? }` — name 1–80 chars trimmed; `avatar` is a PNG/JPEG/WebP data URL (≤ 64 KB decoded) or `null` to remove the photo |
+| GET | `/profile/avatar` | the stored profile photo (`image/*`, `Cache-Control: no-store`; 404 when unset) |
 | GET | `/export` | full JSON dump of everything (attachment download) |
 | DELETE | `/data` | wipe all data permanently — body must be `{ confirm: "DELETE" }` |
 | POST | `/report` | forward `{ what, steps?, contact? }` to `REPORT_WEBHOOK_URL` — 501 when unset, 502 on delivery failure |

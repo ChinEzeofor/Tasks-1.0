@@ -178,11 +178,13 @@
 
         <div class="settings-card">
           <h3 class="settings-card-title">Profile</h3>
-          <p class="settings-card-sub">Your display name appears on the sidebar chip. It is stored only in this app's database and is included in exports and deletions like any other data.</p>
+          <p class="settings-card-sub">Your display name and photo appear on the sidebar chip. They are stored only in this app's database and are included in exports and deletions like any other data.</p>
           <div class="settings-row">
             <div class="settings-row-info">
               <span class="settings-row-label">Display name</span>
               <span class="settings-row-value" id="settingsProfileName">Not set</span>
+              <span class="settings-row-label">Photo</span>
+              <span class="settings-row-value" id="settingsProfilePhoto">Not set</span>
             </div>
             <button class="manage-submit" id="editProfileBtn">Edit</button>
           </div>
@@ -327,7 +329,7 @@
     </div>
   </div>
 
-  <!-- Profile name editor -->
+  <!-- Profile editor: display name + photo -->
   <div class="modal-scrim" id="profileScrim" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="profileTitle">
       <header class="modal-head">
@@ -337,7 +339,16 @@
         </button>
       </header>
       <div class="modal-body">
-        <p class="wipe-desc">Pick a display name for the sidebar chip. It is stored only in this app's database — no account, no email, nothing sent anywhere.</p>
+        <p class="wipe-desc">Pick a display name and photo for the sidebar chip. Both are stored only in this app's database — no account, no email, nothing sent anywhere.</p>
+        <div class="profile-picker">
+          <span class="profile-avatar profile-avatar-lg" id="profileAvatarPreview" aria-hidden="true"></span>
+          <div class="profile-picker-actions">
+            <button type="button" class="manage-submit profile-photo-btn" id="profilePhotoBtn">Choose photo…</button>
+            <button type="button" class="profile-photo-remove" id="profilePhotoRemoveBtn" hidden>Remove photo</button>
+            <button type="button" class="profile-photo-remove" id="profilePhotoUndoBtn" hidden>Undo removal</button>
+            <input type="file" id="profilePhotoInput" accept="image/png,image/jpeg,image/webp,image/gif,image/*" hidden />
+          </div>
+        </div>
         <form id="profileForm" autocomplete="off">
           <input type="text" class="manage-input" id="profileNameInput" placeholder="Your name" maxlength="80" />
           <div class="profile-form-row">

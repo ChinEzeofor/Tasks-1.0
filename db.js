@@ -102,16 +102,28 @@ if (!listCols.includes('color')) {
   db.exec('ALTER TABLE task_lists ADD COLUMN color TEXT');
 }
 
-// Phase 7: local profile — a display name for the sidebar chip. No account
-// system exists; this is a single optional row (id = 1) the user sets on
-// demand. It is personal data, so export includes it and delete wipes it.
+// Phase 7: local profile — a display name and optional photo for the sidebar
+// chip. No account system exists; this is a single optional row (id = 1) the
+// user sets on demand. It is personal data, so export includes it and delete
+// wipes it.
 db.exec(`
   CREATE TABLE IF NOT EXISTS profile (
     id           INTEGER PRIMARY KEY CHECK (id = 1),
     display_name TEXT    NOT NULL DEFAULT '',
+    avatar       BLOB,
+    avatar_mime  TEXT,
     updated_at   TEXT
   );
 `);
+
+// Migration for databases created before the avatar columns existed.
+const profCols = db.prepare('PRAGMA table_info(profile)').all().map((c) => c.name);
+if (!profCols.includes('avatar')) {
+  db.exec('ALTER TABLE profile ADD COLUMN avatar BLOB');
+}
+if (!profCols.includes('avatar_mime')) {
+  db.exec('ALTER TABLE profile ADD COLUMN avatar_mime TEXT');
+}
 
 // Ensure a sensible default list exists on first run.
 const listCount = db.prepare('SELECT COUNT(*) AS n FROM task_lists').get().n;
@@ -908,10 +920,15 @@ const TaskDb = {
   // ---- Phase 7: privacy & data control -------------------------------------
 
   /** Local profile: the display name shown on the sidebar chip ('' when the
-   *  user has not set one). No accounts exist — this is just a label. */
+   *  user has not set one) and whether a photo is stored. The photo bytes
+   *  themselves are served by GET /api/profile/avatar, never embedded here.
+   *  No accounts exist — this is just a label. */
   getProfile() {
-    const row = db.prepare('SELECT display_name FROM profile WHERE id = 1').get();
-    return { display_name: row ? row.display_name : '' };
+    const row = db.prepare('SELECT display_name, avatar FROM profile WHERE id = 1').get();
+    return {
+      display_name: row ? row.display_name : '',
+      has_avatar: !!(row && row.avatar),
+    };
   },
 
   /** Set the display name (singleton row upsert). The server validates
@@ -926,15 +943,39 @@ const TaskDb = {
     return { display_name: trimmed };
   },
 
+  /** Store (or, with buf = null, clear) the profile photo. The server has
+   *  already validated the mime type and byte size before calling. */
+  setProfileAvatar(mime, buf) {
+    db.prepare(
+      `INSERT INTO profile (id, avatar, avatar_mime, updated_at) VALUES (1, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET avatar      = excluded.avatar,
+                                     avatar_mime = excluded.avatar_mime,
+                                     updated_at  = excluded.updated_at`
+    ).run(buf, mime, now());
+  },
+
+  /** Raw photo bytes + mime for GET /api/profile/avatar, or null when unset. */
+  getProfileAvatar() {
+    const row = db.prepare('SELECT avatar, avatar_mime FROM profile WHERE id = 1').get();
+    if (!row || !row.avatar) return null;
+    return { mime: row.avatar_mime || 'application/octet-stream', data: row.avatar };
+  },
+
   /** Full machine-readable dump of every row (GDPR Art. 15 access / Art. 20
    *  portability). Raw column values as stored — no reshaping, nothing
    *  dropped — so the JSON round-trips through a re-import someday. */
   exportAll() {
-    const prof = db.prepare('SELECT display_name FROM profile WHERE id = 1').get();
+    const prof = db.prepare('SELECT display_name, avatar, avatar_mime FROM profile WHERE id = 1').get();
     return {
       exported_at: now(),
       app: 'tasks',
-      profile: prof ? { display_name: prof.display_name } : { display_name: '' },
+      profile: prof
+        ? {
+            display_name: prof.display_name,
+            avatar_mime: prof.avatar ? prof.avatar_mime : null,
+            avatar_base64: prof.avatar ? Buffer.from(prof.avatar).toString('base64') : null,
+          }
+        : { display_name: '', avatar_mime: null, avatar_base64: null },
       task_lists: stmts.listLists.all(),
       tasks: db.prepare('SELECT * FROM tasks ORDER BY id ASC').all(),
       labels: db.prepare('SELECT * FROM labels ORDER BY id ASC').all(),

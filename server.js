@@ -55,9 +55,9 @@ const PORT = process.env.PORT || 3000;
 
 app.disable('x-powered-by');
 
-// Strict CSP. Everything the app loads is same-origin (fonts are self-hosted);
-// the favicon is a data: URI. No inline scripts or styles — the theme boot
-// script lives in theme.js so script-src can stay 'self'.
+// Strict CSP plus nosniff. Everything the app loads is same-origin (fonts are
+// self-hosted); the favicon is a data: URI. No inline scripts or styles — the
+// theme boot script lives in theme.js so script-src can stay 'self'.
 app.use((req, res, next) => {
   res.setHeader(
     'Content-Security-Policy',
@@ -65,6 +65,7 @@ app.use((req, res, next) => {
       "font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; " +
       "frame-ancestors 'none'; form-action 'self'"
   );
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   next();
 });
 
@@ -484,10 +485,33 @@ app.get('/calendar.ics', (req, res) => {
 // --- Phase 7: privacy & data control ----------------------------------------
 
 // Local profile — display name and photo for the sidebar chip (no account
-// system). The photo arrives as a data URL, is validated here (mime + size),
-// and is stored as raw bytes; it is served back by GET /api/profile/avatar.
+// system). The photo arrives as a data URL, is validated here (mime, size,
+// magic bytes) and is stored as raw bytes; it is served back by
+// GET /api/profile/avatar.
 const AVATAR_DATA_URL = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
-const AVATAR_MAX_BYTES = 64 * 1024; // ~86 KB as base64 — inside the 100 KB body limit
+const AVATAR_MAX_BYTES = 64 * 1024; // 64 KiB → at most 87,384 base64 chars — inside the 100 KB body limit
+
+/** The bytes must actually begin with the declared format's magic bytes:
+ *  the mime in a data URL is self-reported, so without this any content
+ *  could be stored and served back as image/png. */
+function avatarBytesMatch(type, buf) {
+  if (type === 'png') {
+    return buf.length >= 8 && buf.subarray(0, 8).equals(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    );
+  }
+  if (type === 'jpeg') {
+    return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (type === 'webp') {
+    // Byte-exact compare: toString('ascii') masks the high bit, which would
+    // let high-bit-mangled bytes like 0xD2 0xC9 ... decode as "RIFF".
+    return buf.length >= 12
+      && buf.subarray(0, 4).equals(Buffer.from('RIFF', 'ascii'))
+      && buf.subarray(8, 12).equals(Buffer.from('WEBP', 'ascii'));
+  }
+  return false;
+}
 
 app.get('/api/profile', (req, res) => {
   res.json(TaskDb.getProfile());
@@ -519,6 +543,9 @@ app.put('/api/profile', (req, res) => {
     const buf = Buffer.from(m[2], 'base64');
     if (buf.length === 0 || buf.length > AVATAR_MAX_BYTES) {
       return sendError(res, 400, 'Profile photo is too large (64 KB maximum).');
+    }
+    if (!avatarBytesMatch(m[1], buf)) {
+      return sendError(res, 400, 'Profile photo does not match its declared image type.');
     }
     TaskDb.setProfileAvatar(`image/${m[1]}`, buf);
   } else if (avatar === null) {

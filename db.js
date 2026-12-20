@@ -924,10 +924,14 @@ const TaskDb = {
    *  themselves are served by GET /api/profile/avatar, never embedded here.
    *  No accounts exist — this is just a label. */
   getProfile() {
-    const row = db.prepare('SELECT display_name, avatar FROM profile WHERE id = 1').get();
+    // length() keeps the BLOB out of memory for a boolean, and treats a
+    // zero-length BLOB as "no photo" instead of truthy.
+    const row = db
+      .prepare('SELECT display_name, length(avatar) > 0 AS has_avatar FROM profile WHERE id = 1')
+      .get();
     return {
       display_name: row ? row.display_name : '',
-      has_avatar: !!(row && row.avatar),
+      has_avatar: !!(row && row.has_avatar),
     };
   },
 

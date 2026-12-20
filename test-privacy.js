@@ -138,6 +138,10 @@ function startWebhook() {
     check(r.status === 200 && r.json.has_avatar === true,
       `PUT /api/profile stores an avatar data URL (got ${r.status})`);
 
+    r = await api(BASE, 'GET', '/api/profile');
+    check(r.json && Object.keys(r.json).sort().join() === 'display_name,has_avatar',
+      'GET /api/profile exposes only display_name + has_avatar, never the bytes');
+
     let avRes = await fetch(BASE + '/api/profile/avatar');
     const avBuf = Buffer.from(await avRes.arrayBuffer());
     check(avRes.status === 200 && (avRes.headers.get('content-type') || '') === 'image/png'
@@ -153,6 +157,16 @@ function startWebhook() {
     for (const [label, bad] of [
       ['gif data URL', 'data:image/gif;base64,R0lGOD'],
       ['html data URL', 'data:text/html;base64,PHNjcmlwdD4='],
+      // Declared mime is valid but the bytes are not a PNG — the magic-byte
+      // check must reject it, not just the regex.
+      ['png data URL with non-png bytes',
+        'data:image/png;base64,' + Buffer.from('<html>not a png</html>').toString('base64')],
+      // High-bit-mangled RIFF/WEBP: only a byte-exact comparison rejects
+      // this — toString('ascii') masks the high bit and would decode it.
+      ['webp data URL with high-bit-mangled RIFF/WEBP bytes',
+        'data:image/webp;base64,' + Buffer.from(
+          [0xd2, 0xc9, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00, 0xd7, 0xc5, 0xc2, 0xd0]
+        ).toString('base64')],
       ['non-data string', 'https://example.com/x.png'],
       ['number', 42],
     ]) {
@@ -168,6 +182,12 @@ function startWebhook() {
     const bigAv = 'data:image/png;base64,' + Buffer.alloc(70000, 7).toString('base64');
     r = await api(BASE, 'PUT', '/api/profile', { display_name: 'Ada L.', avatar: bigAv });
     check(r.status === 400, `PUT /api/profile rejects an avatar over 64 KB (got ${r.status})`);
+
+    // A body past express's 100 KB parser limit must die at the parser with
+    // 413 — pins that the global limit was not raised to fit avatars.
+    const hugeAv = 'data:image/png;base64,' + Buffer.alloc(80000, 7).toString('base64');
+    r = await api(BASE, 'PUT', '/api/profile', { display_name: 'Ada L.', avatar: hugeAv });
+    check(r.status === 413, `PUT with a body over the 100 KB parser limit -> 413 (got ${r.status})`);
 
     // Restore the name the export check below expects; the photo must survive.
     r = await api(BASE, 'PUT', '/api/profile', { display_name: 'Ada Lovelace' });

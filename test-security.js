@@ -118,8 +118,10 @@ async function api(method, path, body, rawBody) {
   const csp = root.headers.get('content-security-policy') || '';
   check(csp.includes("script-src 'self'") && csp.includes("object-src 'none'") && csp.includes("frame-ancestors 'none'"),
     'strict CSP present on /');
+  check(root.headers.get('x-content-type-options') === 'nosniff', 'nosniff present on /');
   const apiRes = await fetch(BASE + '/api/health');
   check((apiRes.headers.get('content-security-policy') || '').length > 0, 'CSP present on API responses');
+  check(apiRes.headers.get('x-content-type-options') === 'nosniff', 'nosniff present on API responses');
   check((apiRes.headers.get('content-type') || '').includes('application/json'), 'API responses are JSON');
 
   // --- 7. XSS payloads stay inert (stored raw, served as JSON only) -----------

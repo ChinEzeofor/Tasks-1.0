@@ -415,6 +415,7 @@
     }
     try {
       pendingAvatar = await downscaleToDataUrl(file, 256);
+      avatarBeforeRemove = undefined; // a fresh pick supersedes any removal snapshot
       renderProfilePreview();
     } catch {
       toast('Could not read that image.');
@@ -2237,9 +2238,14 @@
       avatarBeforeRemove = undefined;
       renderProfilePreview();
     });
-    // Live initials in the preview while typing (only when no photo is shown).
+    // Live initials in the preview while typing — only when initials are
+    // what's shown (no photo), including the removed-but-unsaved state.
+    // Skipping the re-render while a photo is shown also avoids rebuilding
+    // the <img> and re-fetching the avatar on every keystroke.
     $('#profileNameInput').addEventListener('input', () => {
-      if (pendingAvatar === undefined && !state.profile.has_avatar) renderProfilePreview();
+      const photoShown = typeof pendingAvatar === 'string'
+        || (pendingAvatar === undefined && state.profile.has_avatar);
+      if (!photoShown) renderProfilePreview();
     });
     $('#exportDataBtn').addEventListener('click', exportData);
     $('#wipeDataBtn').addEventListener('click', openWipeModal);

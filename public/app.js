@@ -113,6 +113,8 @@
   // ---- recurrence helpers (mirror the server grammar FREQ[:INTERVAL][@SPEC]) ----
   const WEEKDAY_CODES = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
   const WEEKDAY_LABELS = { MO: 'Mon', TU: 'Tue', WE: 'Wed', TH: 'Thu', FR: 'Fri', SA: 'Sat', SU: 'Sun' };
+  const WEEKDAY_SINGLE = { MO: 'M', TU: 'T', WE: 'W', TH: 'T', FR: 'F', SA: 'S', SU: 'S' };
+  const WEEKDAY_FULL = { MO: 'Monday', TU: 'Tuesday', WE: 'Wednesday', TH: 'Thursday', FR: 'Friday', SA: 'Saturday', SU: 'Sunday' };
 
   /** Human-readable label for a rule string, e.g. "daily:3" -> "every 3 days". */
   function humanizeRecur(rule) {
@@ -1432,8 +1434,10 @@
         const chip = el('button', {
           class: 'weekday-chip' + (on ? ' on' : ''),
           type: 'button',
-          title: WEEKDAY_LABELS[code],
-        }, WEEKDAY_LABELS[code]);
+          title: WEEKDAY_FULL[code],
+          'aria-label': WEEKDAY_FULL[code],
+          'aria-pressed': on ? 'true' : 'false',
+        }, WEEKDAY_SINGLE[code]);
         chip.addEventListener('click', () => {
           draft.weekdays = on ? draft.weekdays.filter((c) => c !== code) : [...draft.weekdays, code];
           renderTasks();
